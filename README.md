@@ -9,7 +9,7 @@ An unofficial Blood port of [Direwolf20’s Mining Gadgets](https://www.cursefor
 <!-- release-gallery -->
 ![A Mining Gadget MK3 fires its laser at obsidian in a deepslate mine.](docs/media/beam.png)
 
-[Download 0.1.0](https://github.com/FloorIsGround/marrow-mining-gadgets/releases/tag/v0.1.0) · Install on both client and server · [Release checks](release/README.md)
+[Download 0.1.1](https://github.com/FloorIsGround/marrow-mining-gadgets/releases/tag/v0.1.1) · Install on both client and server · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>

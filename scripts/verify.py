@@ -120,6 +120,8 @@ def check_pack(directory, assets):
     require(len(code) == len(bundle) == 1, "Use a clean output directory for marrow pack")
     with ZipFile(code[0]) as archive:
         sources = [MOD / UPSTREAM, MOD / "LICENSE", *MOD.glob("*.blood")]
+        if "THIRD_PARTY_NOTICES.md" in archive.namelist():
+            sources.append(ROOT / "THIRD_PARTY_NOTICES.md")
         expected = ["content.mcnt", *(path.name for path in sources)]
         require(Counter(archive.namelist()) == Counter(expected), "Archive code set changed")
         require(archive.read("content.mcnt"), "Missing content export")

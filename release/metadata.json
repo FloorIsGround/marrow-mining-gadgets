@@ -3,7 +3,7 @@
   "module": "mod",
   "name": "Mining Gadgets",
   "id": "mininggadgets",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "side": "both",
   "install": "Install on both client and server",
   "sdk": "^0.3.25",
@@ -27,7 +27,7 @@
   "upstream": "https://www.curseforge.com/minecraft/mc-mods/mining-gadgets/files/8417455",
   "proof": "https://github.com/Direwolf20-MC/MiningGadgets/blob/e36293a76d26f2bf5bf535e8483b8e505a890f59/LICENSE.txt",
   "upstream_license": "MIT",
-  "source_commit": "1cb3b76c34a77a113f5738dd4a58e2360501d21d",
+  "source_commit": "5a702b3ddedc37c0f1753f38549d80f1eef5c327",
   "shots": [
     {
       "id": "beam",
@@ -56,7 +56,7 @@
   "authors": "Direwolf20 and contributors",
   "summary": "Mine with a handheld laser. Fit upgrade cards at the Modification Table to change the area, range and handling of drops.",
   "use": "Provide FE with a compatible charger, then hold Use to mine. Sneak and use the gadget to change its settings. The gallery uses a Creative Battery and Magnet.",
-  "limit": "Survival gadgets start empty. Light Placer and Freezing can be disabled when another mod listens for placement or break events. The server trusts no external observers by default. Check Void Junk filters carefully because discarded items are lost.",
+  "limit": "Version 0.1.1 adds the Modification Table to vanilla motion heightmaps. Existing columns may need a block update. Survival gadgets start empty. Light Placer and Freezing can be disabled when another mod listens for placement or break events. The server trusts no external observers by default. Check Void Junk filters carefully because discarded items are lost.",
   "credit": "The original MIT notice accompanies the 38 included textures and three laser effects. Native controls draw the menus. The project credits list the artists and contributors.",
   "check": "The player installed both cards, fired at obsidian, released before breaking it, mined a diamond ore block and received one diamond in the inventory."
 }

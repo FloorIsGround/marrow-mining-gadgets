@@ -2,26 +2,26 @@
   "layers": [
     {
       "kind": "code",
-      "file": "mininggadgets-0.1.0.marrow",
-      "blake3": "ebcc72ae3726663b11ace62b1a9da320150f7f93de2518957c0fc2d9e3cfcdee",
-      "size": 59006,
+      "file": "mininggadgets-0.1.1.marrow",
+      "blake3": "1cc82ba98c751186c73b83ed9ff5217c180a4753ce35ca8d29138286338a7678",
+      "size": 59005,
       "entries": 28,
-      "sha256": "c84cf6a8f2e0d1f19bf2afe7abcf37ce973153e175913249f1b9a9d8c1870b5f"
+      "sha256": "0beaa039c0b023a78e8a62832118b6923b4eb0bb5e556333403fc3e173345d9a"
     },
     {
       "kind": "assets",
-      "file": "mininggadgets-assets-4ca7c675.zip",
-      "blake3": "4ca7c6752588a96967dd102cd740d2c5a6c2379bfb1e6af7c94d60d0f281995c",
-      "size": 264653,
-      "entries": 136,
-      "sha256": "84837e4160f1065dd3f7f00793ae76344310dc44fcf5ac0e764d444a9f58f77b"
+      "file": "mininggadgets-assets-6ea32d88.zip",
+      "blake3": "6ea32d883bad96b4b0ed8cf0261747b51f108f4fc3c56183051152b31adcd319",
+      "size": 264912,
+      "entries": 137,
+      "sha256": "ac0dc6d42aa797d6c9c912b931c3cea587189a0bccb64a3478c08a0a3a4f7cfc"
     }
   ],
   "gameplay_sha256": {
-    "beam": "d13c201358aa698f3433b979a85e345fb9a73d4ec9a68eeac76a624e30a1aa3d",
-    "aim": "458f6fd36ce1d1c2f57a598b20ce782748cef2362461eb0eb853f8e7bd6b7f21",
-    "magnet": "b6bd40cf91d1bce906cbe96e37928228fae01bf7ab000ad7506b29ea88f4449f",
-    "settings": "89f1b6f59df8f56e5a924cc2df480f72b017afeba9b9f2eec9e4e00f75e073c6",
-    "bench": "c957b5bd78aa433e8f5607b7d388b39808dd552b883a71b69be20caa80f1270e"
+    "beam": "1c6b6f914cd0f67d20156b61ea773aeee9e2de96d46e65d2252f861467b2e6aa",
+    "aim": "ad7fb223b7ace7fa98782e4cd71c022e8e85130d2d7997f5bf8d84ddcb517563",
+    "magnet": "909bf3c2798ac216c66a097b6760b4fb7da1817c7fe107c0dc484b9b0fd42a5a",
+    "settings": "78fd11a60adc7ff2c1d29ac669f749a6ce51f594e967ce93fbdd369c1e4393f2",
+    "bench": "d6cc37130143d5aa8455f137c2ce1a00feecd03b6d635904471b79dcbe44d6f2"
   }
 }
