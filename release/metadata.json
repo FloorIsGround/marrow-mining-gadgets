@@ -1,0 +1,62 @@
+{
+  "repository": "FloorIsGround/marrow-mining-gadgets",
+  "module": "mod",
+  "name": "Mining Gadgets",
+  "id": "mininggadgets",
+  "version": "0.1.0",
+  "side": "both",
+  "install": "Install on both client and server",
+  "sdk": "^0.3.25",
+  "caps": [
+    "Render",
+    "WorldRead",
+    "WorldWrite",
+    "Input",
+    "Hud",
+    "Assets",
+    "Net",
+    "Save"
+  ],
+  "license": "MIT",
+  "definitions": {
+    "block": 2,
+    "item": 28,
+    "sound": 3,
+    "creative_tab": 1
+  },
+  "upstream": "https://www.curseforge.com/minecraft/mc-mods/mining-gadgets/files/8417455",
+  "proof": "https://github.com/Direwolf20-MC/MiningGadgets/blob/e36293a76d26f2bf5bf535e8483b8e505a890f59/LICENSE.txt",
+  "upstream_license": "MIT",
+  "source_commit": "1cb3b76c34a77a113f5738dd4a58e2360501d21d",
+  "shots": [
+    {
+      "id": "beam",
+      "title": "A Mining Gadget MK3 fires its laser at obsidian in a deepslate mine.",
+      "before": "aim"
+    },
+    {
+      "id": "aim",
+      "title": "The same block before the player presses Use."
+    },
+    {
+      "id": "magnet",
+      "title": "The Modification Table shows a Creative Battery and the Magnet upgrade that collects drops."
+    },
+    {
+      "id": "settings",
+      "title": "Sneak and use the gadget to open its controls and toggle Magnet."
+    },
+    {
+      "id": "bench",
+      "title": "A Modification Table sits beside a crafting table in the mine."
+    }
+  ],
+  "client_checks": 149,
+  "reference": "Mining Gadgets 1.19.3 for NeoForge 26.1.2",
+  "authors": "Direwolf20 and contributors",
+  "summary": "Mine with a handheld laser. Fit upgrade cards at the Modification Table to change the area, range and handling of drops.",
+  "use": "Provide FE with a compatible charger, then hold Use to mine. Sneak and use the gadget to change its settings. The gallery uses a Creative Battery and Magnet.",
+  "limit": "Survival gadgets start empty. Light Placer and Freezing can be disabled when another mod listens for placement or break events. The server trusts no external observers by default. Check Void Junk filters carefully because discarded items are lost.",
+  "credit": "The original MIT notice accompanies the 38 included textures and three laser effects. Native controls draw the menus. The project credits list the artists and contributors.",
+  "check": "The player installed both cards, fired at obsidian, released before breaking it, mined a diamond ore block and received one diamond in the inventory."
+}

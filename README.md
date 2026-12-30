@@ -6,6 +6,34 @@ An unofficial Blood port of [Direwolf20’s Mining Gadgets](https://www.cursefor
 | --- | --- | --- | --- | --- |
 | 0.1.0 | `mininggadgets` | [mod](mod) | Client and server | [Marrow 0.3.25](https://github.com/MarrowMC/marrow/releases/tag/v0.3.25) and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) |
 
+<!-- release-gallery -->
+![A Mining Gadget MK3 fires its laser at obsidian in a deepslate mine.](docs/media/beam.png)
+
+[Download 0.1.0](https://github.com/FloorIsGround/marrow-mining-gadgets/releases/tag/v0.1.0) · Install on both client and server · [Release checks](release/README.md)
+
+<details>
+<summary>More gameplay screenshots</summary>
+
+![The same block before the player presses Use.](docs/media/aim.png)
+
+The same block before the player presses Use.
+
+![The Modification Table shows a Creative Battery and the Magnet upgrade that collects drops.](docs/media/magnet.png)
+
+The Modification Table shows a Creative Battery and the Magnet upgrade that collects drops.
+
+![Sneak and use the gadget to open its controls and toggle Magnet.](docs/media/settings.png)
+
+Sneak and use the gadget to open its controls and toggle Magnet.
+
+![A Modification Table sits beside a crafting table in the mine.](docs/media/bench.png)
+
+A Modification Table sits beside a crafting table in the mine.
+
+</details>
+
+<!-- /release-gallery -->
+
 ## Play
 
 1. **Craft a gadget.** The 27 recipes cover a Blank Upgrade Module, three models, a Modification Table and 22 survival upgrades. MK1, MK2 and MK3 have the same mining rules. A crafted gadget starts empty.

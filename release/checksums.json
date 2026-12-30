@@ -1,0 +1,27 @@
+{
+  "layers": [
+    {
+      "kind": "code",
+      "file": "mininggadgets-0.1.0.marrow",
+      "blake3": "ebcc72ae3726663b11ace62b1a9da320150f7f93de2518957c0fc2d9e3cfcdee",
+      "size": 59006,
+      "entries": 28,
+      "sha256": "c84cf6a8f2e0d1f19bf2afe7abcf37ce973153e175913249f1b9a9d8c1870b5f"
+    },
+    {
+      "kind": "assets",
+      "file": "mininggadgets-assets-4ca7c675.zip",
+      "blake3": "4ca7c6752588a96967dd102cd740d2c5a6c2379bfb1e6af7c94d60d0f281995c",
+      "size": 264653,
+      "entries": 136,
+      "sha256": "84837e4160f1065dd3f7f00793ae76344310dc44fcf5ac0e764d444a9f58f77b"
+    }
+  ],
+  "gameplay_sha256": {
+    "beam": "d13c201358aa698f3433b979a85e345fb9a73d4ec9a68eeac76a624e30a1aa3d",
+    "aim": "458f6fd36ce1d1c2f57a598b20ce782748cef2362461eb0eb853f8e7bd6b7f21",
+    "magnet": "b6bd40cf91d1bce906cbe96e37928228fae01bf7ab000ad7506b29ea88f4449f",
+    "settings": "89f1b6f59df8f56e5a924cc2df480f72b017afeba9b9f2eec9e4e00f75e073c6",
+    "bench": "c957b5bd78aa433e8f5607b7d388b39808dd552b883a71b69be20caa80f1270e"
+  }
+}
