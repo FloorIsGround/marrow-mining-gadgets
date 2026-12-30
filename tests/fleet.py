@@ -154,7 +154,7 @@ def server():
         flags.extend(
             options(
                 prefix + "expect-log",
-                [marker, "MG_RECIPES=27/27", "Mining Gadgets 0.1.0 initialized"],
+                [marker, "MG_RECIPES=27/27", "Mining Gadgets 0.1.1 initialized"],
             )
         )
         flags.extend(options(prefix + "forbid-log", FAILURES))

@@ -21,7 +21,7 @@ pub fn Server.index(db: Server, pid: u32) -> Option<u64> {
 }
 
 pub fn on_init() needs { marrow.Core } {
-    marrow.Core.log(.Info,"Mining Gadgets 0.1.0 initialized")
+    marrow.Core.log(.Info,"Mining Gadgets 0.1.1 initialized")
 }
 
 pub fn on_world_load() needs { marrow.Core, marrow.Save } {

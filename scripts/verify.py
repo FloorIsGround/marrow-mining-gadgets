@@ -58,6 +58,11 @@ def audit(inputs):
     require(omitted.keys() <= manifest.keys(), "Unknown exclusion")
     require(set(edits) == {TABLE}, "Only the table model may be adapted")
     expected = (set(manifest) - set(omitted) - {UPSTREAM}) | {ENGLISH}
+    motion = "data/minecraft/tags/block/blocks_motion_no_leaves.json"
+    expected.add(motion)
+    require(json.loads((MOD / motion).read_text()) ==
+            {"replace": False, "values": ["mininggadgets:modificationtable"]},
+            "Only the Modification Table should block the heightmap")
     assets = {
         p.relative_to(MOD).as_posix()
         for d in ["assets", "data"]

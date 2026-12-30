@@ -4,7 +4,7 @@ An unofficial Blood port of [Direwolf20’s Mining Gadgets](https://www.cursefor
 
 | Version | Mod ID | Source root | Sides | Tested toolchain |
 | --- | --- | --- | --- | --- |
-| 0.1.0 | `mininggadgets` | [mod](mod) | Client and server | [Marrow 0.3.25](https://github.com/MarrowMC/marrow/releases/tag/v0.3.25) and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) |
+| 0.1.1 | `mininggadgets` | [mod](mod) | Client and server | [Marrow 0.3.26](https://github.com/MarrowMC/marrow/releases/tag/v0.3.26) and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) |
 
 <!-- release-gallery -->
 ![A Mining Gadget MK3 fires its laser at obsidian in a deepslate mine.](docs/media/beam.png)
@@ -33,6 +33,10 @@ A Modification Table sits beside a crafting table in the mine.
 </details>
 
 <!-- /release-gallery -->
+
+## Heightmaps in 0.1.1
+
+The Modification Table now counts toward motion heightmaps. The passable light placed by the laser stays outside the tag. The tag adds to Minecraft’s defaults. In an existing world, an old heightmap can persist until a block update causes the column to be recalculated.
 
 ## Play
 
