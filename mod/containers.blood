@@ -1,0 +1,161 @@
+namespace mininggadgets
+
+pub const WHITE: u32 = 0xFFFFFFFFu32
+pub const PAPER: u32 = 0xC6C6C6FFu32
+
+pub fn wash(box: marrow.Rect, first: u32, last: u32) needs { marrow.Ui } {
+    marrow.Ui.surface(box,marrow.SurfaceStyle {
+        mode: marrow.SURF_SOLID_RECT, rgba0: first, rgba1: last, radius_px: 0u8, border_half_px: 0u8,
+        uv: (0u16,0u16,0u16,0u16), aux: (0u8,0u8,0u8,0u8), flags: 0u8,
+    })
+}
+
+pub fn paint(box: marrow.Rect, color: u32) needs { marrow.Ui } { wash(box,color,color) }
+
+pub fn label(id: str, line: str, x: f32, y: f32, color: u32, shadow: bool) needs { marrow.Ui } {
+    let flag = if shadow { marrow.GLYPH_FLAG_SHADOW } else { 0u8 }
+    marrow.Ui.glyph_run(id,line,x,y,0u8,1.0f32,color,flag)
+}
+
+pub fn icon(key: u64, count: u32, meta: u32) -> marrow.ItemView {
+    let v = marrow.item_view_empty()
+    if key != 0u64 && count > 0u32 {
+        v.key = marrow.stack_handle_icon_key(device(key,meta))
+        v.count = count
+    }
+    v
+}
+
+pub fn stack_icon(h: marrow.StackHandle) -> marrow.ItemView {
+    if marrow.stack_handle_is_empty(h) || h.amount > 99i64 { return marrow.item_view_empty() }
+    icon(h.key.bits,h.amount.to_u32(),h.aux_val.to_u32())
+}
+
+priv fn panel_part(x: f32, y: f32, sx: f32, sy: f32, w: f32, h: f32) -> bool needs { marrow.Ui } {
+    let texture = std.hash.xxh64("minecraft:textures/gui/container/generic_54.png",0u64)
+    marrow.Ui.sprite(texture,marrow.rect(sx,sy,w,h),marrow.rect(x,y,w,h),WHITE)
+}
+
+priv fn panel(x: f32, y: f32, filters: bool) -> bool needs { marrow.Ui } {
+    let frame = marrow.rect(x,y,176.0f32,166.0f32)
+    if filters {
+        marrow.Ui.r#region("filter.bounds",frame,true)
+        let ok = panel_part(x,y,0.0f32,0.0f32,176.0f32,71.0f32)
+            && panel_part(x,y+71.0f32,0.0f32,126.0f32,176.0f32,96.0f32)
+        if !ok { marrow.Ui.nine_slice(theme.SPR_PANEL_LIGHT,frame,1.0f32,false,WHITE) }
+        label("filter.title","Filters",x+8.0f32,y+6.0f32,0x404040FFu32,false)
+        label("filter.inventory","Inventory",x+8.0f32,y+73.0f32,0x404040FFu32,false)
+        return ok
+    }
+    marrow.Ui.r#region("table.bounds",frame,true)
+    let tab = marrow.rect(x-23.0f32,y+76.0f32,30.0f32,32.0f32)
+    marrow.Ui.r#region("table.tab",tab,true)
+    let corners = panel_part(x-23.0f32,y+76.0f32,0.0f32,0.0f32,25.0f32,7.0f32)
+        && panel_part(x-23.0f32,y+83.0f32,0.0f32,17.0f32,7.0f32,18.0f32)
+        && panel_part(x-23.0f32,y+101.0f32,0.0f32,215.0f32,25.0f32,7.0f32)
+    if !corners { marrow.Ui.nine_slice(theme.SPR_PANEL_LIGHT,tab,1.0f32,false,WHITE) }
+    let ok = panel_part(x,y,0.0f32,0.0f32,176.0f32,7.0f32)
+        && panel_part(x,y+7.0f32,0.0f32,17.0f32,7.0f32,72.0f32)
+        && panel_part(x+169.0f32,y+7.0f32,169.0f32,17.0f32,7.0f32,72.0f32)
+        && panel_part(x,y+79.0f32,0.0f32,135.0f32,176.0f32,87.0f32)
+    if !ok { marrow.Ui.nine_slice(theme.SPR_PANEL_LIGHT,frame,1.0f32,false,WHITE) }
+    paint(marrow.rect(x-16.0f32,y+79.0f32,23.0f32,26.0f32),PAPER)
+    paint(marrow.rect(x,y+77.0f32,2.0f32,2.0f32),WHITE)
+    paint(marrow.rect(x,y+105.0f32,2.0f32,2.0f32),0x555555FFu32)
+    paint(marrow.rect(x+7.0f32,y+7.0f32,162.0f32,72.0f32),0x6F6F6FFFu32)
+    ok
+}
+
+priv fn slot_op(action: marrow.SlotAction) -> u8 {
+    match action {
+        .PickupAll | .PlaceAll => PICK,
+        .PickupHalf | .PlaceOne => HALF,
+        .QuickMove => QUICK,
+        _ => 0u8,
+    }
+}
+
+priv fn Client.inventory(mut c: Client, x: f32, y: f32, flags: u8, filters: bool)
+    needs { marrow.Ui, marrow.WorldRead, marrow.Net } {
+    let prefix = if filters { "filter" } else { "table" }
+    for i in 0u32..36u32 {
+        let bar = i >= 27u32
+        let slot = if bar { i-27u32 } else { i+9u32 }
+        let left = x + (i%9u32).to_f32()*18.0f32
+        let top = y + (if bar { 58.0f32 } else { (i/9u32).to_f32()*18.0f32 })
+        let name = if bar { "${prefix}.hotbar_${slot}" } else { "${prefix}.inv_${i}" }
+        let stack = marrow.WorldRead.player_slot_get(marrow.LOCAL_PLAYER_ID,slot.to_u16())
+        let locked = filters && slot == c.view.slot.to_u32()
+        let extra = if locked { marrow.SLOT_FLAG_READ_ONLY } else { 0u8 }
+        let action = marrow.Ui.slot_ex(name,stack_icon(stack),marrow.rect(left,top,18.0f32,18.0f32),
+            flags | marrow.SLOT_FLAG_PLAYER_INV | extra)
+        let op = slot_op(action)
+        if op != 0u8 && !locked { c.request(op,slot.to_u8(),0u8) }
+    }
+}
+
+priv fn Client.table(mut c: Client, x: f32, y: f32) needs { marrow.Ui, marrow.Input, marrow.Net } {
+    let v = c.view
+    let box = marrow.rect(x-17.0f32,y+83.0f32,18.0f32,18.0f32)
+    let stack = icon(v.key,1u32,0u32)
+    if v.key != 0u64 {
+        stack.max_damage = v.rig.capacity().to_u32()
+        stack.damage = stack.max_damage - v.rig.energy.to_u32()
+    }
+    let action = slot_op(marrow.Ui.slot_ex("table.gadget",stack,box,0u8))
+    if action == QUICK { c.request(QUICK_TAKE,0u8,0u8) }
+    if action == PICK || action == HALF { c.request(GADGET_SLOT,0u8,0u8) }
+    let (xpos,ypos) = marrow.Input.mouse_pos()
+    let pointing = xpos >= box.x && xpos < box.x+box.w && ypos >= box.y && ypos < box.y+box.h
+    if v.key != 0u64 && v.count == 0u8 && pointing {
+        let expanded = (marrow.Input.mods_mask() & marrow.MOD_SHIFT) != 0u8
+        let lines = details(v.rig,expanded)
+        marrow.Ui.item("table.preview",stack,marrow.rect(box.x+1.0f32,box.y+1.0f32,16.0f32,16.0f32))
+        hint("table.device.tip",gadget_title(v.key),lines.view_of())
+    }
+    let well = marrow.rect(x+7.0f32,y+7.0f32,162.0f32,72.0f32)
+    if v.count != 0u8 || v.key == 0u64 {
+        let over = marrow.Ui.sense("table.window",.Button,"Install upgrade",well)
+        if over.clicked || over.right_clicked { c.request(INSTALL,0u8,0u8) }
+    } else { marrow.Ui.r#region("table.window",well,false) }
+    for i in 0u64..10u64 {
+        let card = v.rig.modules[i]
+        if card == 0u8 { break }
+        let key = module_item(card)
+        let left = x+10.0f32+22.0f32*(i%7u64).to_f32()
+        let top = y+11.0f32+22.0f32*(i/7u64).to_f32()
+        let tile = marrow.rect(left,top,16.0f32,16.0f32)
+        let name = card_name(card)
+        let id = "table.upgrade.${name}"
+        marrow.Ui.item("${id}.icon",icon(key,1u32,0u32),tile)
+        if v.count == 0u8 {
+            let title = upgrade_title(card)
+            let hit = marrow.Ui.sense(id,.Button,"Remove ${title}",tile)
+            if hit.clicked { c.request(REMOVE,card,0u8) }
+            if hit.hovered { card_hint(card) }
+        }
+    }
+}
+
+pub fn Client.container(mut c: Client, x: f32, y: f32, filters: bool)
+    needs { marrow.Ui, marrow.Input, marrow.WorldRead, marrow.Net } {
+    let v = c.view
+    let carried = icon(v.carried,v.count.to_u32(),0u32)
+    let options = if filters { marrow.MENU_SCREEN_FLAG_DISABLE_TWEAKS | marrow.MENU_SCREEN_FLAG_DISABLE_WHEEL } else { 0u32 }
+    marrow.Ui.set_screen_menu_meta(options,carried)
+    let flags = if panel(x,y,filters) { marrow.SLOT_FLAG_NO_FRAME } else { 0u8 }
+    if filters {
+        for i in 0u64..27u64 {
+            let left = x+7.0f32+18.0f32*(i%9u64).to_f32()
+            let top = y+17.0f32+18.0f32*(i/9u64).to_f32()
+            let view = icon(v.rig.filter[i],1u32,0u32)
+            let action = marrow.Ui.slot_ex("filter.slot_${i}",view,marrow.rect(left,top,18.0f32,18.0f32),flags)
+            if slot_op(action) != 0u8 { c.request(GHOST,i.to_u8(),0u8) }
+        }
+    } else { c.table(x,y) }
+    c.inventory(x+7.0f32,y+(if filters { 84.0f32 } else { 83.0f32 }),flags,filters)
+    if v.count > 0u8 {
+        let (mx,my) = marrow.Input.mouse_pos()
+        marrow.Ui.item("carried",carried,marrow.rect(mx-8.0f32,my-8.0f32,16.0f32,16.0f32))
+    }
+}

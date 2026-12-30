@@ -1,0 +1,198 @@
+namespace mininggadgets
+
+priv fn widget(path: str, r: marrow.Rect) -> bool needs { marrow.Ui } {
+    // Preserve the native 1-pixel bevel and the original texel density
+    // even for a 95- or 125-pixel control.
+    let hash = std.hash.xxh64(path,0u64)
+    let a = std.f32.floor(r.w*0.5f32)
+    let b = r.w-a
+    marrow.Ui.sprite(hash,marrow.rect(0.0f32,0.0f32,a,20.0f32),marrow.rect(r.x,r.y,a,r.h),WHITE)
+        && marrow.Ui.sprite(hash,marrow.rect(200.0f32-b,0.0f32,b,20.0f32),marrow.rect(r.x+a,r.y,b,r.h),WHITE)
+}
+
+pub fn frame(r: marrow.Rect, color: u32) needs { marrow.Ui } {
+    paint(marrow.rect(r.x,r.y,r.w,1.0f32),color)
+    paint(marrow.rect(r.x,r.y+r.h-1.0f32,r.w,1.0f32),color)
+    paint(marrow.rect(r.x,r.y,1.0f32,r.h),color)
+    paint(marrow.rect(r.x+r.w-1.0f32,r.y,1.0f32,r.h),color)
+}
+
+priv fn stone(r: marrow.Rect, dark: bool, focus: bool) needs { marrow.Ui } {
+    let color = if dark { 0x323232FFu32 } else { 0x777777FFu32 }
+    paint(r,color)
+    if !dark {
+        let inner = marrow.rect(r.x+1.0f32,r.y+1.0f32,r.w-2.0f32,r.h-2.0f32)
+        wash(inner,0x999999FFu32,0x626262FFu32)
+    }
+    frame(r,if focus { WHITE } else { 0x000000FFu32 })
+}
+
+priv fn caption(id: str, text: str, r: marrow.Rect, enabled: bool) needs { marrow.Ui } {
+    let width = marrow.Ui.measure_text(text,0u8,1.0f32,0u8)
+    let x = r.x + std.f32.floor(r.w*0.5f32) - std.f32.floor(width*0.5f32)
+    marrow.Ui.push_clip(r)
+    label("${id}.label",text,x,r.y+6.0f32,if enabled { WHITE } else { 0xA0A0A0FFu32 },true)
+    marrow.Ui.pop_clip()
+}
+
+priv fn button(id: str, text: str, box: marrow.Rect, enabled: bool) -> bool needs { marrow.Ui } {
+    let hit = marrow.Ui.sense_ex(id,.Button,text,0.0f32,false,enabled,box)
+    let lit = enabled && (hit.hovered || hit.focused)
+    let name = if !enabled { "minecraft:widget/button_disabled" }
+        else if lit { "minecraft:widget/button_highlighted" } else { "minecraft:widget/button" }
+    if !widget(name,box) { stone(box,!enabled,lit) }
+    caption(id,text,box,enabled)
+    enabled && hit.clicked
+}
+
+priv fn slider_face(id: str, text: str, box: marrow.Rect, frac: f32, hit: marrow.Interaction)
+    needs { marrow.Ui } {
+    let lit = hit.hovered || hit.held
+    let name = if hit.focused { "minecraft:widget/slider_highlighted" } else { "minecraft:widget/slider" }
+    if !widget(name,box) { stone(box,true,hit.focused) }
+    let x = box.x+std.f32.floor((box.w-8.0f32)*frac)
+    let knob = marrow.rect(x,box.y,8.0f32,20.0f32)
+    let path = if lit { "minecraft:widget/slider_handle_highlighted" } else { "minecraft:widget/slider_handle" }
+    if !marrow.Ui.sprite(std.hash.xxh64(path,0u64),marrow.rect(0.0f32,0.0f32,8.0f32,20.0f32),knob,WHITE) {
+        stone(knob,false,lit)
+    }
+    caption(id,text,box,true)
+}
+
+/// Inputs are scaled to the travel of the 8-pixel handle. During a drag
+/// only the local label changes. Commit a bounded value once on release.
+priv fn Client.slider(mut c: Client, id: str, title: str, suffix: str, box: marrow.Rect,
+    op: u8, index: u8, current: u8, low: u8, high: u8) -> u8
+    needs { marrow.Ui, marrow.Input, marrow.Net } {
+    let token = std.hash.xxh64(id,0u64)
+    let active = token == c.drag
+    let displayed = if active { c.drag_value } else { current }
+    let (next,hit) = marrow.Ui.drag_axis(id,title,displayed.to_f32(),low.to_f32(),high.to_f32(),1.0f32,false,box)
+    let value = displayed
+    let commit = false
+    let down = (marrow.Input.mouse_buttons() & 1u32) != 0u32
+    if (hit.held || hit.clicked || next != displayed.to_f32() || active) && !c.outstanding && !c.switched {
+        if hit.held || hit.clicked || (active && down) {
+            let (mx,_) = marrow.Input.mouse_pos()
+            let t = std.num.clamp((mx-box.x-4.0f32)/(box.w-8.0f32),0.0f32,1.0f32)
+            value = low + (t*(high-low).to_f32()+0.5f32).to_u8()
+        }
+        if down {
+            c.drag = token
+            c.drag_value = value
+        } else {
+            c.drag = 0u64
+            commit = true
+        }
+    }
+    if !down && !active && !c.outstanding && !c.switched {
+        let wheel = if hit.hovered { marrow.Input.scroll_delta() } else { 0.0f32 }
+        if wheel > 0.0f32 || (hit.focused && marrow.Input.key_just_pressed(marrow.KEY_RIGHT)) {
+            if value < high { value += 1u8; commit = true }
+        } else if wheel < 0.0f32 || (hit.focused && marrow.Input.key_just_pressed(marrow.KEY_LEFT)) {
+            if value > low { value -= 1u8; commit = true }
+        }
+    }
+    if commit && value != current { c.request(op,index,value) }
+    slider_face(id,"${title}: ${value}${suffix}",box,(value-low).to_f32()/(high-low).to_f32(),hit)
+    value
+}
+
+priv fn control(x: f32, y: f32) -> marrow.Rect { marrow.rect(x,y,125.0f32,20.0f32) }
+
+priv fn Client.toggles(mut c: Client, x: f32, top: f32) needs { marrow.Ui, marrow.Net, marrow.Input } {
+    let r = c.view.rig
+    let y = top
+    if r.module(VOID) != BLANK {
+        if button("settings.filters","Edit Filters",marrow.rect(x,y,95.0f32,20.0f32),true) {
+            c.request(OPEN_PAGE,FILTER_PAGE,0u8)
+        }
+        let box = marrow.rect(x+97.0f32,y+2.0f32,16.0f32,16.0f32)
+        let text = if r.whitelist { "Keep List" } else { "Destroy List" }
+        let hit = marrow.Ui.sense_ex("settings.list_mode",.Toggle,text,0.0f32,r.whitelist,true,box)
+        if hit.hovered || hit.focused {
+            hint("settings.list_mode.tip",text,[])
+        }
+        paint(box,if r.whitelist { WHITE } else { 0x000000FFu32 })
+        if hit.clicked { c.request(SET_LIST,0u8,0u8) }
+        y += 25.0f32
+    }
+    let n = 0u32
+    for id in r.modules {
+        if id == BLANK { break }
+        if !optional(id) { continue }
+        let left = x+30.0f32*(n%4u32).to_f32()
+        let row = y+35.0f32*(n/4u32).to_f32()
+        let tile = marrow.rect(left,row,21.0f32,26.0f32)
+        let enabled = r.level(family(id)) != 0u8
+        let name = card_name(id)
+        let key = "settings.toggle.${name}"
+        let state = if enabled { "enabled" } else { "disabled" }
+        let title = upgrade_title(id)
+        let hit = marrow.Ui.sense_ex(key,.Toggle,"${title}, ${state}",0.0f32,enabled,true,tile)
+        paint(tile,if enabled { 0x00FF0066u32 } else { 0xFF000099u32 })
+        if hit.focused { frame(tile,WHITE) }
+        marrow.Ui.item("${key}.icon",icon(module_item(id),1u32,0u32),marrow.rect(left+2.0f32,row+5.0f32,16.0f32,16.0f32))
+        if hit.hovered { card_hint(id) }
+        if hit.clicked { c.request(TOGGLE,id,0u8) }
+        n += 1u32
+    }
+    if n == 0u32 { label("settings.empty","No Upgrades available",x,y,0x808080FFu32,false) }
+}
+
+pub fn Client.settings(mut c: Client, cx: f32, cy: f32) needs { marrow.Ui, marrow.Net, marrow.Input } {
+    let r = c.view.rig
+    let area = r.module(SIZE) != BLANK
+    let freeze = r.module(FREEZE) != BLANK
+    let x = cx-135.0f32
+    let right = cx+10.0f32
+    let y = cy - (if freeze { 60.0f32 } else { 40.0f32 })
+    label("settings.title","Gadget Settings",x,y-20.0f32,WHITE,false)
+    label("settings.upgrades","Toggle Upgrades",right,y-20.0f32,WHITE,false)
+    c.toggles(right,y)
+    if button("settings.size","Size: ${r.size} x ${r.size}",control(x,y),area) {
+        c.request(SET_SIZE,0u8,0u8)
+    }
+    y += 25.0f32
+    if area {
+        let mode = match r.mode { 1u8 => "Normal Mode", 2u8 => "2 Down (Pathways)", _ => "Automatic" }
+        if button("settings.mode",mode,control(x,y),true) { c.request(SET_MODE,0u8,0u8) }
+        y += 25.0f32
+    }
+    let _ = c.slider("settings.range","Range","",control(x,y),SET_REACH,0u8,r.reach,1u8,r.max_reach())
+    if button("settings.visuals","Edit Visuals",control(x,y+25.0f32),true) { c.request(OPEN_PAGE,VISUAL_PAGE,0u8) }
+    if button("settings.precision","Precision Mode: ${r.precision}",control(x,y+50.0f32),true) {
+        c.request(SET_PRECISION,0u8,0u8)
+    }
+    let _ = c.slider("settings.volume","Volume","%",control(x,y+75.0f32),SET_VOLUME,0u8,r.volume,0u8,100u8)
+    if freeze {
+        let _ = c.slider("settings.freeze_delay","Freeze Delay"," ticks",control(x,y+100.0f32),SET_DELAY,0u8,r.delay,0u8,10u8)
+    }
+}
+
+pub fn rgb(colors: [u8;6], start: u64) -> u32 {
+    (colors[start].to_u32()<<24u32) | (colors[start+1u64].to_u32()<<16u32)
+        | (colors[start+2u64].to_u32()<<8u32) | 255u32
+}
+
+pub fn Client.visuals(mut c: Client, cx: f32, cy: f32) needs { marrow.Ui, marrow.Net, marrow.Input } {
+    let r = c.view.rig
+    let left = std.num.max(2.0f32,cx-150.0f32)
+    let right = std.num.min(cx+25.0f32,cx*2.0f32-152.0f32)
+    let y = cy-55.0f32
+    let style = if r.fade { "Fade Blocks" } else { "Shrink Blocks" }
+    if button("visuals.style",style,marrow.rect(left,y,150.0f32,20.0f32),true) {
+        c.request(SET_STYLE,0u8,0u8)
+    }
+    let colors = r.colors
+    for i in 0u64..6u64 {
+        let col = if i < 3u64 { "inner" } else { "outer" }
+        let x = if i < 3u64 { left } else { right }
+        let ch = match i%3u64 { 0u64 => "r", 1u64 => "g", _ => "b" }
+        let title = match i%3u64 { 0u64 => "Red", 1u64 => "Green", _ => "Blue" }
+        let box = marrow.rect(x,cy-10.0f32+(i%3u64).to_f32()*25.0f32,150.0f32,20.0f32)
+        colors[i] = c.slider("visuals.${col}.${ch}",title,"",box,SET_COLOR,i.to_u8(),colors[i],0u8,255u8)
+    }
+    paint(marrow.rect(right,y,150.0f32,20.0f32),rgb(colors,3u64))
+    paint(marrow.rect(right,y+5.0f32,150.0f32,10.0f32),rgb(colors,0u64))
+}

@@ -1,0 +1,226 @@
+namespace mininggadgets
+
+// Stable identifiers in the on-stack format. The order is independent of
+// creative inventory, recipe sorting and localized item names.
+pub const BLANK: u8 = 0u8
+pub const BATTERY: u8 = 1u8
+pub const CREATIVE_CELL: u8 = 4u8
+pub const SPEED: u8 = 5u8
+pub const FORTUNE: u8 = 10u8
+pub const SILK: u8 = 13u8
+pub const REACH: u8 = 14u8
+pub const SIZE: u8 = 17u8
+pub const FREEZE: u8 = 20u8
+pub const LIGHT: u8 = 21u8
+pub const MAGNET: u8 = 22u8
+pub const VOID: u8 = 23u8
+pub const BASE_FE: i64 = 1000000i64
+
+pub fn card_name(id: u8) -> str {
+    match id {
+        0u8 => "upgrade_empty",
+        1u8 => "upgrade_battery_1",
+        2u8 => "upgrade_battery_2",
+        3u8 => "upgrade_battery_3",
+        4u8 => "upgrade_battery_creative",
+        5u8 => "upgrade_efficiency_1",
+        6u8 => "upgrade_efficiency_2",
+        7u8 => "upgrade_efficiency_3",
+        8u8 => "upgrade_efficiency_4",
+        9u8 => "upgrade_efficiency_5",
+        10u8 => "upgrade_fortune_1",
+        11u8 => "upgrade_fortune_2",
+        12u8 => "upgrade_fortune_3",
+        13u8 => "upgrade_silk",
+        14u8 => "upgrade_range_1",
+        15u8 => "upgrade_range_2",
+        16u8 => "upgrade_range_3",
+        17u8 => "upgrade_size_1",
+        18u8 => "upgrade_size_2",
+        19u8 => "upgrade_size_3",
+        20u8 => "upgrade_freezing",
+        21u8 => "upgrade_light_placer",
+        22u8 => "upgrade_magnet",
+        23u8 => "upgrade_void_junk",
+        _ => "",
+    }
+}
+
+pub fn family(id: u8) -> u8 {
+    if id <= CREATIVE_CELL { return if id == BLANK { BLANK } else { BATTERY } }
+    if id < FORTUNE { return SPEED }
+    if id < SILK { return FORTUNE }
+    if id >= REACH && id < SIZE { return REACH }
+    if id >= SIZE && id < FREEZE { return SIZE }
+    id
+}
+
+pub fn optional(id: u8) -> bool {
+    (id >= SPEED && id <= SILK) || (id >= FREEZE && id <= VOID)
+}
+
+pub fn fee(id: u8) -> i64 {
+    if family(id) == SPEED { return (id.to_i64() - 4i64) * 10i64 }
+    match id {
+        10u8 => 30i64,
+        11u8 => 60i64,
+        12u8 | 13u8 => 100i64,
+        22u8 => 25i64,
+        23u8 => 10i64,
+        _ => 0i64,
+    }
+}
+
+pub fn bit(id: u8) -> u32 {
+    if id == 0u8 || id > VOID { return 0u32 }
+    1u32 << id.to_u32()
+}
+
+/// One immutable snapshot travels in each mining tool. Modules retain
+/// insertion order for the table and for toggles in the settings menu.
+@derive(Eq)
+pub struct Rig {
+    pub energy: i64
+    pub modules: [u8; 10]
+    pub disabled: u32
+    pub reach: u8
+    pub size: u8
+    pub mode: u8
+    pub volume: u8
+    pub delay: u8
+    pub precision: bool
+    pub fade: bool
+    pub whitelist: bool
+    pub colors: [u8; 6]
+    pub filter: [u64; 27]
+}
+
+pub fn bare() -> Rig {
+    Rig {
+        energy: 0i64, modules: [0u8; 10], disabled: 0u32, reach: 5u8, size: 1u8,
+        mode: 0u8, volume: 100u8, delay: 0u8, precision: false, fade: false, whitelist: true,
+        colors: [255u8,255u8,255u8,255u8,0u8,0u8], filter: [0u64; 27],
+    }
+}
+
+pub fn Rig.module(r: Rig, group: u8) -> u8 {
+    for id in r.modules {
+        if id == 0u8 { break }
+        if family(id) == group { return id }
+    }
+    BLANK
+}
+
+pub fn Rig.level(r: Rig, group: u8) -> u8 {
+    let id = r.module(group)
+    if id == BLANK || (r.disabled & bit(id)) != 0u32 { return 0u8 }
+    id - group + 1u8
+}
+
+pub fn Rig.capacity(r: Rig) -> i64 {
+    match r.module(BATTERY) {
+        2u8 => 5000000i64,
+        3u8 => 10000000i64,
+        4u8 => 2147483647i64,
+        1u8 => 2000000i64,
+        _ => BASE_FE,
+    }
+}
+
+pub fn Rig.max_size(r: Rig) -> u8 {
+    1u8 + 2u8 * r.level(SIZE)
+}
+
+pub fn Rig.max_reach(r: Rig) -> u8 {
+    5u8 + 5u8 * r.level(REACH)
+}
+
+pub fn Rig.cost(r: Rig) -> i64 {
+    let amount = 200i64
+    for id in r.modules {
+        if id == BLANK { break }
+        if (r.disabled & bit(id)) == 0u32 { amount += fee(id) }
+    }
+    amount
+}
+
+pub fn Rig.valid(r: Rig) -> bool {
+    let seen = 0u32
+    let allowed = 0u32
+    let finished = false
+    for id in r.modules {
+        if id == BLANK { finished = true; continue }
+        let mask = bit(family(id))
+        if finished || id > VOID || (seen & mask) != 0u32 { return false }
+        seen = seen | mask
+        if optional(id) { allowed = allowed | bit(id) }
+    }
+    if (r.disabled & allowed) != r.disabled || (r.level(FORTUNE) > 0u8 && r.level(SILK) > 0u8) { return false }
+    if r.energy < 0i64 || r.energy > r.capacity() || r.size % 2u8 != 1u8 || r.size > r.max_size()
+        || r.reach == 0u8 || r.reach > r.max_reach() || r.mode > 2u8 || r.volume > 100u8 || r.delay > 10u8 {
+        return false
+    }
+    true
+}
+
+pub fn Rig.toggle(mut r: Rig, id: u8) -> bool {
+    let group = family(id)
+    if !optional(id) || r.module(group) != id { return false }
+    r.disabled = r.disabled ^ bit(id)
+    if (r.disabled & bit(id)) == 0u32 {
+        if group == FORTUNE { r.disabled = r.disabled | bit(r.module(SILK)) }
+        if group == SILK { r.disabled = r.disabled | bit(r.module(FORTUNE)) }
+    }
+    true
+}
+
+pub fn Rig.install(mut r: Rig, id: u8) -> bool {
+    if id == BLANK || id > VOID || r.module(family(id)) != BLANK { return false }
+    for i in 0u64..10u64 {
+        if r.modules[i] != BLANK { continue }
+        let conflict = (family(id) == FORTUNE && r.level(SILK) > 0u8)
+            || (id == SILK && r.level(FORTUNE) > 0u8)
+        r.modules[i] = id
+        if conflict { r.disabled = r.disabled | bit(id) }
+        if family(id) == SIZE { r.size = r.max_size() }
+        if family(id) == REACH { r.reach = r.max_reach() }
+        return true
+    }
+    false
+}
+
+pub fn Rig.uninstall(mut r: Rig, id: u8) -> bool {
+    if id == BLANK || id > VOID { return false }
+    // A loose card carries no charge. Refuse a destructive downgrade.
+    if family(id) == BATTERY && r.energy > BASE_FE { return false }
+    for i in 0u64..10u64 {
+        if r.modules[i] != id { continue }
+        for j in i..9u64 { r.modules[j] = r.modules[j+1u64] }
+        r.modules[9u64] = BLANK
+        r.disabled = r.disabled & (0xFFFFFFFFu32 ^ bit(id))
+        if family(id) == SIZE { r.size = 1u8; r.mode = 0u8 }
+        if family(id) == REACH { r.reach = 5u8 }
+        return true
+    }
+    false
+}
+
+pub fn Rig.voids(r: Rig, item: u64) -> bool {
+    if item == 0u64 || r.level(VOID) == 0u8 { return false }
+    let populated = false
+    for key in r.filter {
+        if key == item { return !r.whitelist }
+        if key != 0u64 { populated = true }
+    }
+    populated && r.whitelist
+}
+
+pub fn Rig.set_filter(mut r: Rig, slot: u64, item: u64) -> bool {
+    if r.module(VOID) == BLANK || slot >= 27u64 { return false }
+    r.filter[slot] = item
+    true
+}
+
+pub fn Rig.threshold(r: Rig) -> i64 {
+    r.cost() * r.size.to_i64() * r.size.to_i64()
+}

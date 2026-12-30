@@ -1,0 +1,99 @@
+namespace mininggadgets
+
+/// A copied or enchanted gadget never gives ordinary left-clicks a free
+/// pickaxe. Only the current vanilla queue, at its validated coordinates,
+/// may harvest with this tool. The host still dispatches other vetoes.
+pub fn Pulse.authorize(mut u: Pulse, e: marrow.EventContext) -> bool needs { marrow.Core, marrow.WorldRead } {
+    u.loot = .None
+    if !u.pending || e.player_id != u.pid || e.item_hash != u.key || e.meta_id != u.meta || e.dim != u.dim
+        || (e.flags & marrow.EV_FLAG_QUEUED) == 0u32
+        || (e.flags & (marrow.EV_FLAG_CREATIVE | marrow.EV_FLAG_CAN_HARVEST)) == 0u32
+        || u.last != marrow.Core.tick() || !u.current() { return false }
+    let p = pos(e.dim,e.x,e.y,e.z)
+    for i in 0u64..u.tiles.len() {
+        let t = u.tiles[i]
+        if t.p != p || t.done || !t.queued { continue }
+        if !eligible(u.pid,u.slot,p,t.state) { return false }
+        if i != 0u64 && !u.tiles[0u64].done { return false }
+        u.loot = .Some(i)
+        return true
+    }
+    false
+}
+
+pub fn on_block_break() needs { marrow.Core, marrow.WorldRead } {
+    let e = marrow.Core.event_context()
+    if !gadget(e.item_hash) || e.player_id == 0u32 || (e.flags & marrow.EV_FLAG_COMMITTED) != 0u32 { return }
+    let accepted = false
+    if marrow.state_claim_server<Server>(new_server) is .Some(lease) {
+        if lease.value.index(e.player_id) is .Some(i) { accepted = lease.value.uses[i].authorize(e) }
+        marrow.state_release(move lease)
+    }
+    if !accepted { marrow.Core.cancel_event() }
+}
+
+pub fn record_break(e: marrow.BlockBreakCommittedEvent) needs { marrow.Core } {
+    if !gadget(e.held_item_hash) || (e.flags & marrow.BLOCK_BREAK_COMMITTED_FLAG_QUEUED) == 0u32 { return }
+    let .Some(lease) = marrow.state_claim_server<Server>(new_server) else { return }
+    if lease.value.index(e.player_id) is .Some(i) {
+        let p = pos(e.dim,e.x,e.y,e.z)
+        if lease.value.uses[i].pending && lease.value.uses[i].key == e.held_item_hash
+            && lease.value.uses[i].meta == e.held_meta_id {
+            for j in 0u64..lease.value.uses[i].tiles.len() {
+                let t = lease.value.uses[i].tiles[j]
+                if t.p == p && t.queued && t.state == e.state_id {
+                    lease.value.uses[i].tiles[j].done = true
+                    lease.value.uses[i].loot = .None
+                    break
+                }
+            }
+        }
+    }
+    marrow.state_release(move lease)
+}
+
+priv fn route_loot(u: Pulse, info: marrow.LootContextInfo) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let magnet = u.rig.level(MAGNET) > 0u8
+    if !magnet && u.rig.level(VOID) == 0u8 { return }
+    let .Some(idx) = u.loot else { return }
+    if !u.pending || u.last != marrow.Core.tick() || info.tool_hash != u.key || idx >= u.tiles.len() { return }
+    let t = u.tiles[idx]
+    if t.done || !t.queued || info.block_state_id != t.state || info.dim != t.p.dim
+        || t.p.x.to_f64()+0.5f64 != info.origin_x || t.p.y.to_f64()+0.5f64 != info.origin_y
+        || t.p.z.to_f64()+0.5f64 != info.origin_z { return }
+    // Use the engine's single loot roll. A full inventory must not delete
+    // the overflow. Large/truncated tables are left to vanilla untouched.
+    if info.stack_count == 0u16 || info.stack_count.to_u64() >= marrow.LOOT_MAX_STACKS { return }
+    let stacks = Vec.filled<marrow.LootStack>(info.stack_count.to_u64(),marrow.loot_stack_empty())
+    let n = marrow.WorldWrite.loot_stacks(mut stacks.view_of_mut())
+    if n != info.stack_count.to_u32() { return }
+    let drops = marrow.WorldRead.game_rule_bool(info.dim,prim.id_hash_full("minecraft:block_drops")) ?? false
+    if !magnet || !drops {
+        for s in stacks {
+            if u.rig.voids(s.item_hash) { let _ = marrow.loot_remove(s.item_hash,0u32) }
+        }
+        return
+    }
+    for s in stacks {
+        if s.count == 0u32 || s.count > 99u32 || s.item_hash == 0u64 || s.meta_id == marrow.META_ID_INVALID { return }
+    }
+    if !marrow.loot_clear() { return }
+    for s in stacks {
+        if u.rig.voids(s.item_hash) { continue }
+        if !marrow.WorldWrite.player_give(u.pid,s.item_hash,s.meta_id,s.count) {
+            let _ = marrow.loot_add(s.item_hash,s.count,s.meta_id)
+        }
+    }
+}
+
+pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(info) = marrow.WorldWrite.loot_info() else { return }
+    let needed = marrow.LOOT_FLAG_HAS_BLOCK | marrow.LOOT_FLAG_HAS_ORIGIN | marrow.LOOT_FLAG_HAS_TOOL
+    if !gadget(info.tool_hash) || (info.flags & needed) != needed { return }
+    let .Some(actors) = marrow.WorldWrite.loot_actors() else { return }
+    let .Some(lease) = marrow.state_claim_server<Server>(new_server) else { return }
+    if lease.value.index(actors.this_entity.bits.to_u32()) is .Some(i) {
+        route_loot(lease.value.uses[i],info)
+    }
+    marrow.state_release(move lease)
+}

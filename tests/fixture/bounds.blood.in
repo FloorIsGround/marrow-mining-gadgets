@@ -1,0 +1,109 @@
+namespace mgfixture
+
+// A black-box station test. No calls to the internals of either mod.
+// The three survival cells start 100 FE below capacity. A Creative
+// Battery and three invalid samples must remain unchanged.
+pub const LIMIT: str = "mininggadgets:energy_capacity"
+pub const PROFILE: str = "mininggadgets:config"
+pub const MARKER: str = "mgfixture:sample"
+
+pub struct Progress { pub player: u32, pub checked: bool }
+pub fn fresh() -> Progress { Progress { player: 0u32, checked: false } }
+
+pub fn limit(i: u8) -> i64 {
+    match i {
+        2u8 => 5000000i64,
+        3u8 => 10000000i64,
+        4u8 => 2147483647i64,
+        5u8 => -1i64,
+        6u8 => 1234567i64,
+        _ => 2000000i64,
+    }
+}
+
+pub fn model(i: u8) -> u64 {
+    let name = match i {
+        2u8 => "mininggadget_fancy",
+        3u8 => "mininggadget",
+        _ => "mininggadget_simple",
+    }
+    prim.id_hash("mininggadgets",name)
+}
+
+pub fn profile(i: u8) -> [u8;28] {
+    let b = [0u8;28]
+    b[0u64] = 1u8
+    b[1u64] = if i <= 4u8 { i } else { 1u8 }
+    b[15u64] = 5u8
+    b[16u64] = 1u8
+    b[18u64] = 48u8
+    b[20u64] = 4u8
+    for j in 21u64..25u64 { b[j] = 255u8 }
+    b
+}
+
+pub fn expected(i: u8) -> i64 {
+    if i <= 3u8 { return limit(i) }
+    if i == 7u8 { -1i64 } else { 0i64 }
+}
+
+pub fn sample(pid: u32, i: u8) -> bool needs { marrow.WorldWrite } {
+    let p = component.ComponentPatch.new()
+    let initial = if i <= 3u8 { expected(i) - 100i64 } else { expected(i) }
+    let fe = component.encode_energy_i64(initial)
+    let cap = component.encode_energy_i64(limit(i))
+    p.set_key(component.KEY_ENERGY,fe.view_of())
+    p.set_key(LIMIT,cap.view_of())
+    p.set_key(PROFILE,profile(i))
+    p.set_key(MARKER,[i,55u8])
+    let .Some(bytes) = component.encode_patch_checked(p) else { return false }
+    let id = marrow.WorldWrite.component_merge(0u32,bytes.view_of())
+    id != 0u32 && id != marrow.META_ID_INVALID && marrow.WorldWrite.player_give(pid,model(i),id,1u32)
+}
+
+pub fn on_player_join() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let pid = marrow.Core.event_context().player_id
+    if marrow.WorldRead.player_slot_get(pid,0u16).amount != 0i64 { return }
+    let .Some(lease) = marrow.state_claim_server<Progress>(fresh) else { return }
+    lease.value.player = pid
+    for i in 1u8..8u8 {
+        if !sample(pid,i) { marrow.Core.log(.Error,"MG_FIXTURE_FAILED sample ${i}") }
+    }
+    marrow.state_release(move lease)
+}
+
+pub fn check(pid: u32) -> bool needs { marrow.Core, marrow.WorldRead } {
+    let seen = [false;8]
+    for slot in 0u16..36u16 {
+        let h = marrow.WorldRead.player_slot_get(pid,slot)
+        if h.amount == 0i64 || (h.key.bits != model(1u8) && h.key.bits != model(2u8) && h.key.bits != model(3u8)) { continue }
+        let bytes = [0u8;2048]
+        let n = marrow.WorldRead.component_export(h.aux_val.to_u32(),mut bytes)
+        if n <= 0i64 || n > 2048i64 || h.amount != 1i64 { return false }
+        let .Some(p) = component.decode_patch(bytes[0u64..n.to_u64()]) else { return false }
+        let .Some(tag) = p.get_payload(MARKER) else { return false }
+        if tag.len() != 2u64 || tag[1u64] != 55u8 { return false }
+        let i = tag[0u64]
+        if i == 0u8 || i > 7u8 || seen[i.to_u64()] || h.key.bits != model(i) { return false }
+        let .Some(energy) = component.decode_energy_i64(p.get_payload(component.KEY_ENERGY) ?? []) else { return false }
+        let .Some(capacity) = component.decode_energy_i64(p.get_payload(LIMIT) ?? []) else { return false }
+        marrow.Core.log(.Info,"MG_CELL sample=${i} capacity=${capacity} stored=${energy}")
+        if capacity != limit(i) || energy != expected(i) || !std.bytes.eq(p.get_payload(PROFILE) ?? [],profile(i)) {
+            return false
+        }
+        seen[i.to_u64()] = true
+    }
+    for i in 1u64..8u64 { if !seen[i] { return false } }
+    true
+}
+
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead } {
+    let .Some(lease) = marrow.state_claim_server<Progress>(fresh) else { return }
+    let pid = lease.value.player
+    if pid != 0u32 && !lease.value.checked && marrow.WorldRead.player_slot_get(pid,40u16).key.bits == prim.id_hash_full("minecraft:emerald") {
+        lease.value.checked = true
+        if check(pid) { marrow.Core.log(.Info,"MG_BOUNDS_PASSED") }
+        else { marrow.Core.log(.Error,"MG_FIXTURE_FAILED station limits") }
+    }
+    marrow.state_release(move lease)
+}

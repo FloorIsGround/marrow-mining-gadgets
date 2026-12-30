@@ -1,0 +1,75 @@
+namespace mininggadgets
+
+/// In 0.3.25 nested BlockPlace callbacks observe an already accepted place.
+/// An administrator can identify *individual* non-protecting observers in
+/// a known pack. Unknown observers, including new ones after a reload,
+/// suppress optional world writes. This never grants block-break rights.
+pub fn trusted_observer(observers: str, id: str) -> bool {
+    if id.is_empty() || id.contains("*") || observers.len() > 2048u64 { return false }
+    for value in observers.split(",") { if value == id { return true } }
+    false
+}
+
+pub fn side_effect_allowed(observers: str) -> bool needs { marrow.Core } {
+    // A claims mod may protect only breaks. Even a lamp in air
+    // adjacent to such a target must wait for an explicit review.
+    let interested = wire.HOOK_BLOCK_PLACE | wire.HOOK_BLOCK_BREAK
+    let own_slot = marrow.Core.self_mod_slot()
+    let count = marrow.Core.mod_count()
+    if count == 0u32 || count > 4096u32 || own_slot >= count { return false }
+    for i in 0u32..count {
+        if i == own_slot { continue }
+        let m = marrow.Core.mod_meta(i)
+        if !m.enabled || (m.hooks_mask & interested) == 0u64 { continue }
+        if observers.is_empty() { return false }
+        let buf = [0u8; 64]
+        let n = marrow.Core.mod_id(i,mut buf)
+        if n <= 0i64 || n > 64i64 { return false }
+        let name = try { std.text.from_utf8_slice(buf[0u64..n.to_u64()])? } catch { std.Malformed { .. } => return false }
+        if !trusted_observer(observers,name) { return false }
+    }
+    true
+}
+
+pub fn may_replace(pid: u32, p: Pos, state: u32) -> bool needs { marrow.WorldRead } {
+    if !can_act(pid,p.dim) || !p.allowed(pid) { return false }
+    let .Some(info) = marrow.WorldRead.block_destroy_info(pid,p.dim,p.x,p.y,p.z) else { return false }
+    !info.restricted && info.state_id == state && p.state() == state
+}
+
+pub fn empty_space(state: u32) -> bool needs { marrow.WorldRead } {
+    if state == 0u32 { return true }
+    let .Some(m) = marrow.WorldRead.block_meta(state) else { return false }
+    m.block_hash == prim.id_hash_full("minecraft:cave_air")
+}
+
+pub fn dark_air(pid: u32, p: Pos) -> bool needs { marrow.WorldRead } {
+    if !p.loaded() { return false }
+    let state = p.state()
+    if !empty_space(state) || !may_replace(pid,p,state) { return false }
+    let (block, sky) = marrow.WorldRead.light_at(p.dim,p.x,p.y,p.z)
+    block < 8u8 && sky < 8u8
+}
+
+/// Only fluid blocks count. A waterlogged stair, chest or machine is never
+/// replaced and neither are flowing fluids or filled cauldrons.
+pub fn freeze_target(pid: u32, p: Pos) -> Option<(u32,u32)> needs { marrow.WorldRead } {
+    if !p.loaded() { return .None }
+    let state = p.state()
+    let .Some(b) = marrow.WorldRead.block_meta(state) else { return .None }
+    if (b.flags & marrow.BLOCK_META_FLUID_SOURCE) == 0u8 { return .None }
+    let name = if b.block_hash == prim.id_hash_full("minecraft:water") {
+        "minecraft:packed_ice"
+    } else if b.block_hash == prim.id_hash_full("minecraft:lava") {
+        "minecraft:obsidian"
+    } else { return .None }
+    if !may_replace(pid,p,state) { return .None }
+    let .Some(ice) = marrow.WorldRead.block_state_id(name) else { return .None }
+    .Some((state,ice))
+}
+
+pub fn place_effect(pid: u32, key: u64, p: Pos, expected: u32, next: u32) -> bool
+    needs { marrow.WorldRead, marrow.WorldWrite } {
+    if next == 0u32 || expected == next || !may_replace(pid,p,expected) { return false }
+    marrow.WorldWrite.place_block_as(pid,p.dim,p.x,p.y,p.z,next,key)
+}

@@ -1,0 +1,107 @@
+namespace mininggadgets
+
+/// A transfer either takes exactly the requested count or it has no
+/// lasting effect. Resolve all item names and component handles beforehand.
+pub fn change(pid: u32, slot: u16, key: u64, meta: u32, delta: i64) -> bool
+    needs { marrow.WorldWrite } {
+    if delta == 0i64 || delta > 99i64 || delta < -99i64 || key == 0u64 || meta == marrow.META_ID_INVALID {
+        return false
+    }
+    if marrow.WorldWrite.player_inventory_transfer(pid,slot,key,meta,delta,0u16,true).moved != delta { return false }
+    let moved = marrow.WorldWrite.player_inventory_transfer(pid,slot,key,meta,delta,0u16,false).moved
+    if moved == delta { return true }
+    if moved != 0i64 { let _ = marrow.WorldWrite.player_inventory_transfer(pid,slot,key,meta,-moved,0u16,false) }
+    false
+}
+
+/// Player inventory transfers are synchronous and component-exact. A
+/// queued slot write here would invalidate the host's captured break tool.
+pub fn replace_device(pid: u32, slot: u16, key: u64, old: u32, next: u32) -> bool
+    needs { marrow.Core, marrow.WorldWrite } {
+    if !gadget(key) || next == marrow.META_ID_INVALID { return false }
+    if old == next {
+        return marrow.WorldWrite.player_inventory_transfer(pid,slot,key,old,-1i64,0u16,true).moved == -1i64
+    }
+    if !change(pid,slot,key,old,-1i64) { return false }
+    if change(pid,slot,key,next,1i64) { return true }
+    if !change(pid,slot,key,old,1i64) && !marrow.WorldWrite.player_give(pid,key,old,1u32) {
+        marrow.Core.log(.Error,"Gadget inventory rollback failed")
+    }
+    false
+}
+
+pub fn selected(pid: u32, hand: u8) -> Option<u16> needs { marrow.WorldRead } {
+    if hand == marrow.HAND_OFF { return .Some(40u16) }
+    if hand != marrow.HAND_MAIN { return .None }
+    let slot = marrow.WorldRead.player_selected_slot(pid.to_u64())
+    if slot > 8u32 { return .None }
+    .Some(slot.to_u16())
+}
+
+pub fn same_device(pid: u32, slot: u16, key: u64, meta: u32) -> bool needs { marrow.WorldRead } {
+    let now = marrow.WorldRead.player_slot_get(pid,slot)
+    now.amount == 1i64 && now.key.bits == key && now.aux_val == meta.to_u64()
+}
+
+priv fn movable(h: marrow.StackHandle) -> bool {
+    h.amount > 0i64 && h.amount <= 99i64 && h.key.bits != 0u64 && h.aux_val < marrow.META_ID_INVALID.to_u64()
+}
+
+priv fn restore(pid: u32, slot: u16, h: marrow.StackHandle, count: i64)
+    needs { marrow.Core, marrow.WorldWrite } {
+    if !change(pid,slot,h.key.bits,h.aux_val.to_u32(),count)
+        && !marrow.WorldWrite.player_give(pid,h.key.bits,h.aux_val.to_u32(),count.to_u32()) {
+        marrow.Core.log(.Error,"Unable to return a player stack")
+    }
+}
+
+priv fn move_amount(pid: u32, from: u16, dest: u16, h: marrow.StackHandle, requested: i64) -> bool
+    needs { marrow.Core, marrow.WorldWrite } {
+    if !movable(h) || requested <= 0i64 || requested > h.amount || from == dest { return false }
+    let m = h.aux_val.to_u32()
+    let n = marrow.WorldWrite.player_inventory_transfer(pid,dest,h.key.bits,m,requested,0u16,true).moved
+    if n <= 0i64 || n > requested || !change(pid,from,h.key.bits,m,-n) { return false }
+    if change(pid,dest,h.key.bits,m,n) { return true }
+    restore(pid,from,h,n)
+    false
+}
+
+pub fn inventory_click(pid: u32, slot: u16, half: bool) -> bool
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if slot > 35u16 { return false }
+    let carried = marrow.WorldRead.player_slot_get(pid,41u16)
+    let target = marrow.WorldRead.player_slot_get(pid,slot)
+    if carried.amount == 0i64 {
+        let amount = if half { (target.amount+1i64)/2i64 } else { target.amount }
+        return move_amount(pid,slot,41u16,target,amount)
+    }
+    if target.amount == 0i64 || (target.key.bits == carried.key.bits && target.aux_val == carried.aux_val) {
+        return move_amount(pid,41u16,slot,carried,if half { 1i64 } else { carried.amount })
+    }
+    if !movable(carried) || !movable(target) { return false }
+    let cm = carried.aux_val.to_u32()
+    let tm = target.aux_val.to_u32()
+    if !change(pid,41u16,carried.key.bits,cm,-carried.amount) { return false }
+    if !change(pid,slot,target.key.bits,tm,-target.amount) {
+        restore(pid,41u16,carried,carried.amount)
+        return false
+    }
+    if change(pid,slot,carried.key.bits,cm,carried.amount) {
+        restore(pid,41u16,target,target.amount)
+        return true
+    }
+    restore(pid,41u16,carried,carried.amount)
+    restore(pid,slot,target,target.amount)
+    false
+}
+
+pub fn put_away(pid: u32) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let h = marrow.WorldRead.player_slot_get(pid,41u16)
+    if !movable(h) { return }
+    let m = h.aux_val.to_u32()
+    // The host may already have returned the cursor on close. Only the
+    // successful extraction owns anything that can be returned here.
+    if change(pid,41u16,h.key.bits,m,-h.amount) && !marrow.WorldWrite.player_give(pid,h.key.bits,m,h.amount.to_u32()) {
+        restore(pid,41u16,h,h.amount)
+    }
+}

@@ -1,0 +1,17 @@
+filename	reason
+assets/mininggadgets/blockstates/renderblock.json	Transient proxy. The port keeps the original block in the world until vanilla accepts the break.
+assets/mininggadgets/models/block/renderblock.json	Transient proxy. The port keeps the original block in the world until vanilla accepts the break.
+assets/mininggadgets/particles/laserparticle.json	Native beam and vanilla particle rendering.
+assets/mininggadgets/particles/light_particle.json	Native beam and vanilla particle rendering.
+assets/mininggadgets/particles/playerparticle.json	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/block/renderblock.png	Transient proxy. The port keeps the original block in the world until vanilla accepts the break.
+assets/mininggadgets/textures/misc/laser.png	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/misc/laser2.png	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/misc/laser_glow.png	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/particle/light_particle.png	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/particle/lightparticle.png	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/particle/playerparticle.png	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/particle/snowflake1.png	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/particle/snowflake2.png	Native beam and vanilla particle rendering.
+assets/mininggadgets/textures/particle/snowflake3.png	Native beam and vanilla particle rendering.
+data/mininggadgets/loot_table/blocks/renderblock.json	Transient proxy. The port keeps the original block in the world until vanilla accepts the break.

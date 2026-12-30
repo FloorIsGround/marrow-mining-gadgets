@@ -1,0 +1,133 @@
+namespace mininggadgets
+
+pub struct Client {
+    pub links: Vec<Link>
+    pub pieces: Vec<Fragment>
+    pub beam_logged: bool
+    pub view: View
+    pub outstanding: bool
+    pub wait_ticks: u8
+    pub drag: u64
+    pub drag_value: u8
+    pub shown: bool
+    pub epoch: u64
+    pub switched: bool
+    pub tab: bool
+    pub pose: i8
+    pub held: u64
+}
+
+pub fn new_client() -> Client {
+    Client { links: [], pieces: [], beam_logged: false, view: empty_view(), outstanding: false, wait_ticks: 0u8, drag: 0u64,
+        drag_value: 0u8, shown: false, switched: false, epoch: 0u64, tab: false, pose: 0i8, held: 0u64 }
+}
+
+pub fn Client.request(mut c: Client, op: u8, index: u8, value: u8) needs { marrow.Net } {
+    if c.switched || c.view.generation == 0u32 || c.outstanding { return }
+    let frame = encode_edit(c.view.edit(op,index,value))
+    if marrow.Net.send_server(marrow.channel_hash(COMMAND_CHANNEL),frame) {
+        c.outstanding = true
+        c.wait_ticks = 0u8
+    }
+}
+
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net } {
+    let .Some(lease) = marrow.state_claim_client<Client>(new_client) else { return }
+    lease.value.frames()
+    let channel = marrow.channel_hash(RESPONSE_CHANNEL)
+    let raw = [0u8;288]
+    for _ in 0u32..128u32 {
+        let .Some((_,len)) = marrow.Net.recv(channel,mut raw) else { break }
+        if len > 288u32 { continue }
+        let .Some(view) = decode_view(raw[0u64..len.to_u64()]) else { continue }
+        let old = lease.value.view
+        if old.generation == view.generation && old.seq > view.seq { continue }
+        if view.generation != old.generation || view.page != old.page { lease.value.drag = 0u64; lease.value.switched = true }
+        lease.value.view = view
+        lease.value.outstanding = false
+    }
+    marrow.state_release(move lease)
+}
+
+/// Match the observed first-person pose without changing the shipped
+/// geometry. Offsets are owned by this mod and explicitly cleared when
+/// the held item, hand or world changes.
+pub fn Client.hand_pose(mut c: Client, active: bool) needs { marrow.Gpu, marrow.WorldRead } {
+    let direction = 0i8
+    c.held = 0u64
+    if active {
+        let selected = marrow.WorldRead.player_selected_slot(marrow.LOCAL_PLAYER_ID.to_u64())
+        let stack = if selected <= 8u32 { marrow.WorldRead.player_slot_get(marrow.LOCAL_PLAYER_ID,selected.to_u16()) }
+            else { marrow.stack_handle_empty() }
+        if gadget(stack.key.bits) && stack.amount == 1i64 {
+            c.held = stack.key.bits
+            direction = 1i8
+            if marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) is .Some(v) {
+                if (v.flags & marrow.PLAYER_FLAG_LEFT_HANDED) != 0u32 { direction = -1i8 }
+            }
+        }
+    }
+    if direction == c.pose { return }
+    let zero = [0.0f32;3]
+    let pos = if direction == 0i8 { zero } else { [-0.15f32*direction.to_f32(),0.12f32,0.0f32] }
+    let scale = if direction == 0i8 { 1.0f32 } else { 0.71f32 }
+    if marrow.Gpu.first_person_item_offset(marrow.HAND_MAIN,pos,zero,scale) { c.pose = direction }
+}
+
+pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Gpu } {
+    let .Some(lease) = marrow.state_claim_client<Client>(new_client) else { return }
+    let identity = marrow.WorldRead.world_identity()
+    let epoch = identity.world_epoch
+    if lease.value.epoch != epoch {
+        lease.value.hand_pose(false)
+        lease.value = new_client()
+        lease.value.epoch = epoch
+    }
+    lease.value.hand_pose(epoch != 0u64)
+    lease.value.animate(identity.dim)
+    if epoch != 0u64 && !lease.value.tab {
+        let _ = setup_tab()
+        lease.value.tab = true
+    }
+    if marrow.Ui.gui_screen_id() == MENU_ID.to_u32() {
+        lease.value.shown = true
+        if lease.value.outstanding {
+            lease.value.wait_ticks += 1u8
+            // No automatic retransmissions. The next click can recover
+            // from a delayed packet without issuing a duplicate edit.
+            if lease.value.wait_ticks >= 40u8 { lease.value.outstanding = false }
+        }
+    } else if lease.value.shown {
+        lease.value.shown = false
+        lease.value.outstanding = false
+        lease.value.view = empty_view()
+        lease.value.drag = 0u64
+    }
+    marrow.state_release(move lease)
+}
+
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Input, marrow.Net } {
+    if marrow.Ui.gui_screen_id() != MENU_ID.to_u32() { return }
+    let .Some(lease) = marrow.state_claim_client<Client>(new_client) else { return }
+    let (w,h) = marrow.Ui.viewport()
+    let cx = std.f32.floor(w*0.5f32)
+    let cy = std.f32.floor(h*0.5f32)
+    let page = lease.value.view.page
+    if lease.value.switched && (marrow.Input.mouse_buttons() & 3u32) == 0u32 {
+        lease.value.switched = false
+    }
+    if page == BENCH_PAGE || page == FILTER_PAGE {
+        if page == BENCH_PAGE { wash(marrow.rect(0.0f32,0.0f32,w,h),0x101010C0u32,0x101010D0u32) }
+        let x = cx - 88.0f32
+        let y = cy - 83.0f32
+        lease.value.container(x,y,page == FILTER_PAGE)
+    } else {
+        marrow.Ui.set_screen_menu_meta(marrow.MENU_SCREEN_FLAG_DISABLE_OVERLAYS,marrow.item_view_empty())
+        if page == CONFIG_PAGE || page == VISUAL_PAGE {
+            paint(marrow.rect(0.0f32,0.0f32,w,h),0x10101042u32)
+        }
+        if page == CONFIG_PAGE { lease.value.settings(cx,cy) }
+        if page == VISUAL_PAGE { lease.value.visuals(cx,cy) }
+    }
+    marrow.state_release(move lease)
+}

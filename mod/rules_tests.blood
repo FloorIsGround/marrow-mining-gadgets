@@ -1,0 +1,210 @@
+namespace mininggadgets
+
+test "The three models share one energy and mining contract" {
+    for name in ["mininggadget","mininggadget_simple","mininggadget_fancy"] {
+        assert gadget(prim.id_hash(NS,name))
+    }
+    assert !gadget(prim.id_hash_full(TABLE))
+    assert !gadget(prim.id_hash("minecraft","mininggadget"))
+    let initial = bare()
+    assert initial.energy == 0i64 && initial.capacity() == 1000000i64
+    assert initial.cost() == 200i64 && initial.threshold() == 200i64
+    assert initial.reach == 5u8 && initial.size == 1u8 && !initial.precision
+    for i in 1u8..24u8 { assert card_id(module_item(i)) == i }
+    assert card_id(module_item(0u8)) == 0u8 && module_item(24u8) == 0u64
+}
+
+test "Cell tiers replace base capacity and refuse simultaneous batteries" {
+    let expected = [2000000i64,5000000i64,10000000i64,2147483647i64]
+    for i in 1u8..5u8 {
+        let r = bare()
+        assert r.install(i)
+        assert r.capacity() == expected[i.to_u64()-1u64]
+        assert !r.toggle(i)
+        for j in 1u8..5u8 { assert !r.install(j) }
+        r.energy = r.capacity()
+        assert r.valid()
+        r.energy += 1i64
+        assert !r.valid()
+        r.energy = BASE_FE+1i64
+        assert !r.uninstall(i) && r.module(BATTERY) == i && r.energy == BASE_FE+1i64
+        r.energy = BASE_FE
+        assert r.uninstall(i)
+        assert r.energy == 1000000i64 && r.capacity() == BASE_FE
+    }
+}
+
+test "Creative cell never manufactures transferable energy" {
+    let r = bare()
+    assert r.install(CREATIVE_CELL)
+    let u = pulse(3u32,0u16,prim.id_hash(NS,"mininggadget"),0u32,r,0i32,1u64)
+    assert u.infinite() && u.funded(30000i64)
+    assert !u.funded(-1i64)
+    assert r.uninstall(CREATIVE_CELL) && r.energy == 0i64
+}
+
+test "Per-block FE reflects only active actions" {
+    let expected = [0i64,0i64,0i64,0i64,0i64,10i64,20i64,30i64,40i64,50i64,
+        30i64,60i64,100i64,100i64,0i64,0i64,0i64,0i64,0i64,0i64,0i64,0i64,25i64,10i64]
+    for id in 1u8..24u8 {
+        let r = bare()
+        assert r.install(id) && !r.install(id)
+        assert r.cost() == 200i64 + expected[id.to_u64()]
+        if optional(id) {
+            assert r.toggle(id)
+            assert r.cost() == 200i64
+        }
+        assert r.uninstall(id) && !r.uninstall(id)
+        assert r == bare()
+    }
+}
+
+test "Shift install order chooses first harvest card and toggles exclude one another" {
+    for fortune in 10u8..13u8 {
+        let r = bare()
+        assert r.install(SILK) && r.install(fortune) && r.valid()
+        assert r.level(SILK) == 1u8 && r.level(FORTUNE) == 0u8
+        assert r.toggle(fortune) && r.valid()
+        assert r.level(SILK) == 0u8 && r.level(FORTUNE) == fortune-9u8
+        assert r.toggle(SILK) && r.valid()
+        assert r.level(SILK) == 1u8 && r.level(FORTUNE) == 0u8
+        assert r.uninstall(SILK)
+        assert r.toggle(fortune) && r.install(SILK)
+        assert r.level(SILK) == 0u8 && r.level(FORTUNE) > 0u8
+        r.disabled = 0u32
+        assert !r.valid()
+    }
+}
+
+test "All ten groups fit and survive removal of a middle card" {
+    let r = bare()
+    for id in [2u8,9u8,12u8,13u8,16u8,19u8,20u8,21u8,22u8,23u8] { assert r.install(id) }
+    assert r.valid() && r.size == 7u8 && r.reach == 20u8
+    assert r.cost() == 385i64 && r.threshold() == 18865i64
+    assert r.uninstall(SIZE+2u8) && r.size == 1u8 && r.valid()
+    assert r.modules[5u64] == FREEZE && r.modules[9u64] == 0u8
+    assert r.install(SIZE) && r.size == 3u8 && r.modules[9u64] == SIZE
+    assert !r.install(0u8) && !r.install(24u8) && !r.install(255u8)
+}
+
+test "Required reserve is side squared even for a sparse surface" {
+    let r = bare()
+    r.energy = 1799i64
+    assert r.install(SIZE)
+    let u = pulse(8u32,1u16,prim.id_hash(NS,"mininggadget"),0u32,r,0i32,5u64)
+    assert !u.funded(r.threshold())
+    u.rig.energy = 1800i64
+    assert u.funded(r.threshold())
+    assert u.rig.energy-2i64*u.rig.cost() == 1400i64
+}
+
+test "Empty lists keep everything and populated filters compare actual drop items" {
+    let r = bare()
+    let stone = prim.id_hash_full("minecraft:stone")
+    let cobble = prim.id_hash_full("minecraft:cobblestone")
+    assert !r.set_filter(0u64,stone)
+    assert r.install(VOID) && r.whitelist
+    assert !r.voids(stone)
+    assert r.copy_filter(cobble) && !r.copy_filter(cobble)
+    assert r.voids(stone) && !r.voids(cobble)
+    r.whitelist = false
+    assert !r.voids(stone) && r.voids(cobble)
+    assert r.toggle(VOID) && !r.voids(cobble)
+    assert r.toggle(VOID) && r.set_filter(0u64,0u64)
+    assert !r.voids(stone) && !r.voids(cobble)
+    for i in 1u64..28u64 { assert r.copy_filter(i) }
+    assert !r.copy_filter(stone) && !r.set_filter(27u64,stone)
+}
+
+test "Observed hardness-duration samples at all efficiency tiers" {
+    let stone = [6u32,5u32,4u32,3u32,2u32,2u32]
+    let obsidian = [188u32,151u32,116u32,84u32,61u32,45u32]
+    for level in 0u64..6u64 {
+        assert mining_ticks(1.5f32,level.to_u8(),1u8) == stone[level]
+        assert mining_ticks(50.0f32,level.to_u8(),1u8) == obsidian[level]
+    }
+    assert mining_ticks(1.5f32,0u8,3u8) == 17u32
+    assert mining_ticks(1.5f32,0u8,5u8) == 29u32
+    assert mining_ticks(1.5f32,0u8,7u8) == 40u32
+    assert mining_ticks(52.0f32/3.0f32,0u8,3u8) == 196u32
+    assert mining_ticks(1.0f32,0u8,3u8) == 12u32
+    assert mining_ticks(-1.0f32,0u8,1u8) == 0u32
+    assert mining_ticks(f32.from_bits(0x7FC00000u32),0u8,1u8) == 0u32
+    assert mining_ticks(1.0f32,6u8,1u8) == 0u32
+    assert mining_ticks(1.0f32,0u8,4u8) == 0u32
+}
+
+test "All faces and offsets cover a unique plane with impact first" {
+    let p = pos(-1i32,-17i32,-59i32,31i32)
+    for size in [1u8,3u8,5u8,7u8] {
+        for face in 0u8..6u8 {
+            for mode in 0u8..3u8 {
+                let offset = lift(size,mode,p.y,p.y-1i32)
+                let tiles = area(p,face,size,offset)
+                assert tiles.len() == size.to_u64()*size.to_u64()
+                assert tiles[0u64] == p
+                for i in 0u64..tiles.len() {
+                    let t = tiles[i]
+                    assert t.dim == p.dim
+                    if face < 2u8 { assert t.y == p.y }
+                    if face >= 2u8 && face < 4u8 { assert t.z == p.z }
+                    if face >= 4u8 { assert t.x == p.x }
+                    for j in 0u64..i { assert tiles[j] != t }
+                }
+            }
+        }
+    }
+    assert area(p,6u8,3u8,0i32).is_empty()
+    assert area(p,1u8,255u8,0i32).is_empty()
+    assert floor_cell(-0.001f64) == -1i32
+}
+
+test "Auto and pathway offsets preserve a walkable floor below eye level" {
+    assert lift(7u8,0u8,65i32,64i32) == 2i32
+    assert lift(7u8,0u8,66i32,64i32) == 0i32
+    assert lift(7u8,1u8,64i32,64i32) == 0i32
+    assert lift(7u8,2u8,70i32,64i32) == 2i32
+    assert lift(5u8,0u8,62i32,64i32) == 1i32
+    assert lift(3u8,2u8,64i32,64i32) == 0i32
+}
+
+test "Placement exceptions are exact identifiers without wildcard or prefix trust" {
+    assert !trusted_observer("","observer")
+    assert !trusted_observer("*","observer")
+    assert !trusted_observer("observer,second","obs")
+    assert !trusted_observer("observer,second","observer-plus")
+    assert !trusted_observer("observer,second","Observer")
+    assert !trusted_observer("observer, second","second")
+    assert trusted_observer("observer,second","second")
+    assert !trusted_observer("observer,","")
+}
+
+test "The laser tracks the three barrel positions across handedness and FOV" {
+    assert projection_ratio(0.0f32,70.0f32) == 1.0f64
+    assert projection_ratio(70.0f32,70.0f32) == 1.0f64
+    let normal = marrow.camera_pose_empty()
+    let scale = projection_ratio(90.0f32,70.0f32)
+    assert scale > 1.42f64 && scale < 1.44f64
+    let previous = 0.0f32
+    for id in ["mininggadget","mininggadget_simple","mininggadget_fancy"] {
+        let key = prim.id_hash(NS,id)
+        let left = muzzle(normal,true,key,1.0f64)
+        let right = muzzle(normal,false,key,1.0f64)
+        let wide = muzzle(normal,false,key,scale)
+        assert left[0u64] == -right[0u64] && left[0u64] > previous
+        assert left[1u64] == right[1u64] && left[2u64] == right[2u64]
+        assert wide[0u64] < right[0u64] && wide[1u64] < right[1u64]
+        assert wide[2u64] == right[2u64]
+        previous = left[0u64]
+    }
+}
+
+test "Creative inventory exposes exactly one of every module" {
+    let shown = [false;24]
+    for id in CREATIVE_ORDER {
+        assert id < 24u8 && !shown[id.to_u64()]
+        shown[id.to_u64()] = true
+        assert module_item(id) != 0u64
+    }
+    for found in shown { assert found }
+}

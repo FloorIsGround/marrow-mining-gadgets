@@ -1,0 +1,221 @@
+namespace mininggadgets
+
+test "Edits require the current page and session and are single-use" {
+    let v = empty_view()
+    v.page = BENCH_PAGE
+    v.key = prim.id_hash(NS,"mininggadget")
+    v.revision = 73u64
+    v.generation = 19u32
+    v.seq = 3u32
+    let packet = v.edit(QUICK_TAKE,0u8,0u8)
+    let bytes = encode_edit(packet)
+    assert decode_edit(bytes) == .Some(packet)
+    for i in 0u64..24u64 { assert decode_edit(bytes[0u64..i]).is_none() }
+    bytes[7u64] = 1u8
+    assert decode_edit(bytes).is_none()
+    bytes[7u64] = 0u8
+    bytes[2u64] = 0xFFu8
+    assert decode_edit(bytes).is_none()
+    let reply = encode_view(v)
+    let .Some(restored) = decode_view(reply.view_of()) else { assert false; return }
+    assert restored == v
+    for i in 0u64..reply.len() { assert decode_view(reply[0u64..i]).is_none() }
+    let s = Session { pid: 9u32, p: pos(0i32,2i32,65i32,2i32), generation: 19u32, seq: 3u32,
+        page: BENCH_PAGE, slot: 0u16, key: 0u64, meta: 0u32, dirty: false, since: 1u64, wait_until: 9u64 }
+    assert !s.accepts(packet,8u64) && s.accepts(packet,9u64)
+    s.dirty = true
+    assert !s.accepts(packet,10u64)
+    s.dirty = false
+    s.page = FILTER_PAGE
+    assert !s.accepts(packet,10u64)
+    s.page = BENCH_PAGE
+    s.generation += 1u32
+    assert !s.accepts(packet,10u64)
+    s.generation -= 1u32
+    s.seq += 1u32
+    assert !s.accepts(packet,10u64)
+}
+
+test "Unknown cards, absent sliders and bounds cannot edit a configuration" {
+    let v = empty_view()
+    v.page = CONFIG_PAGE
+    let r = bare()
+    for op in [SET_SIZE,SET_MODE,SET_DELAY,SET_LIST,SET_STYLE,SET_COLOR,TOGGLE,GHOST,INSTALL,REMOVE] {
+        assert !r.configure(v.edit(op,FREEZE,4u8))
+    }
+    assert !r.configure(v.edit(SET_REACH,0u8,6u8))
+    assert !r.configure(v.edit(SET_REACH,0u8,0u8))
+    assert !r.configure(v.edit(SET_VOLUME,0u8,101u8))
+    assert r == bare()
+    assert r.install(FREEZE) && r.configure(v.edit(SET_DELAY,0u8,10u8))
+    assert !r.configure(v.edit(SET_DELAY,0u8,11u8))
+    assert r.delay == 10u8 && r.install(VOID)
+    for i in 1u64..28u64 {
+        assert r.copy_filter(i)
+        assert !r.copy_filter(i)
+    }
+    assert !r.copy_filter(29u64) && !r.set_filter(27u64,1u64)
+    assert r.set_filter(10u64,0u64) && r.copy_filter(29u64)
+    assert r.filter[10u64] == 29u64
+    v.page = VISUAL_PAGE
+    assert !r.configure(v.edit(SET_COLOR,6u8,0u8))
+    assert r.configure(v.edit(SET_COLOR,5u8,64u8)) && r.colors[5u64] == 64u8
+    assert r.configure(v.edit(SET_STYLE,0u8,0u8)) && r.fade
+    assert !r.configure(v.edit(SET_PRECISION,0u8,0u8))
+}
+
+test "Render messages expire and cannot request mining" {
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    let origin = pos(0i32,3i32,64i32,9i32)
+    let ray = Ray { pid: 17u32, dim: 0i32, origin: origin.center(), target: origin.side(2u8).center(),
+        left: true, colors: bare().colors, volume: 0u8, debug: false }
+    let b = ray_frame(ray)
+    let c = new_client()
+    for i in 0u64..68u64 { c.receive(b[0u64..i]) }
+    assert c.links.is_empty()
+    wire.put_f64_le(mut b,44u64,999.0f64)
+    assert read_ray(b).is_none()
+    b = ray_frame(ray)
+    c.receive(b)
+    c.receive(b)
+    assert c.links.len() == 1u64 && c.links[0u64].ray.left
+    provide { marrow.SimHost(host) } {
+        for _ in 0u8..9u8 { c.animate(0i32) }
+        assert c.links.is_empty()
+        c.receive(b)
+        c.animate(1i32)
+        assert c.links.is_empty()
+        c.receive(b)
+        b[1u64] = 0u8
+        c.receive(b[0u64..12u64])
+        c.animate(0i32)
+        assert c.links.is_empty()
+    }
+    assert frost_due(0i64,-1i64,10u8)
+    assert frost_due(1i64,1i64,0u8)
+    assert !frost_due(14i64,5i64,10u8)
+    assert frost_due(15i64,5i64,10u8)
+    assert !frost_due(-1i64,-1i64,0u8)
+}
+
+test "A failed table save or drop never gives away a second copy" {
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    let pid = 22u32
+    let p = pos(0i32,5i32,65i32,5i32)
+    let key = prim.id_hash(NS,"mininggadget")
+    let _ = marrow.sim_add_player(host,pid,p.dim,p.center())
+    marrow.sim_set_item_max_stack(host,key,0u32,1u32)
+    marrow.sim_set_faults(host,marrow.SimFaultConfig.fail_next(marrow.SIM_FAULT_SAVE_BLOB,1u16))
+    provide { marrow.SimHost(host) } {
+        assert change(pid,0u16,key,0u32,1i64)
+        let .Some(t) = bench_at(p) else { assert false; return }
+        assert !t.insert(pid,0u16,device(key,0u32))
+        assert same_device(pid,0u16,key,0u32) && t.current()
+        assert t.insert(pid,0u16,device(key,0u32))
+        assert !same_device(pid,0u16,key,0u32)
+    }
+    marrow.sim_set_faults(host,marrow.SimFaultConfig.fail_next(marrow.SIM_FAULT_SAVE_BLOB,1u16))
+    provide { marrow.SimHost(host) } {
+        let .Some(t) = bench_at(p) else { assert false; return }
+        assert !t.take(pid,41u16,BLANK)
+        assert t.current() && marrow.WorldRead.player_slot_get(pid,41u16).amount == 0i64
+    }
+    marrow.sim_set_faults(host,marrow.SimFaultConfig.fail_next(marrow.SIM_FAULT_DROP_ITEM,1u16))
+    provide { marrow.SimHost(host) } {
+        spill(p)
+        let .Some(t) = bench_at(p) else { assert false; return }
+        assert t.key == key
+        spill(p)
+        spill(p)
+        assert !t.current()
+    }
+    assert marrow.sim_dropped_items_ex(host).len() == 1u64
+}
+
+test "A switched or moved gadget cannot spend energy, progress or lock another stack" {
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    let pid = 6u32
+    let p = pos(0i32,5i32,65i32,5i32)
+    let key = prim.id_hash(NS,"mininggadget")
+    let _ = marrow.sim_add_player(host,pid,p.dim,p.center())
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.game_mode = marrow.GAME_MODE_SURVIVAL
+    marrow.sim_set_player_vitals(host,pid,.Some(v))
+    marrow.sim_set_item_max_stack(host,key,0u32,1u32)
+    marrow.sim_set_player_selected_slot(host,pid.to_u64(),0u32)
+    let us = marrow.player_use_state_empty()
+    us.is_using = true
+    us.hand = marrow.HAND_MAIN
+    us.item_hash = key
+    marrow.sim_set_player_use_state(host,pid,us)
+    let u = pulse(pid,0u16,key,0u32,bare(),p.dim,4u64)
+    u.locked = true
+    provide { marrow.SimHost(host) } {
+        assert change(pid,0u16,key,0u32,1i64)
+        assert u.still_held() && u.awaiting_repeat(5u64)
+        assert !u.awaiting_repeat(16u64)
+        assert marrow.WorldWrite.open_screen(pid,MENU_ID,p.dim,p.x,p.y,p.z)
+        assert !u.current() && !u.still_held() && !u.awaiting_repeat(5u64)
+        assert marrow.WorldWrite.close_screen(pid)
+        assert u.current()
+    }
+    marrow.sim_set_player_selected_slot(host,pid.to_u64(),2u32)
+    provide { marrow.SimHost(host) } {
+        assert !u.still_held() && !u.awaiting_repeat(5u64)
+        assert change(pid,0u16,key,0u32,-1i64)
+        assert !u.set_energy(100i64)
+    }
+    marrow.sim_set_player_selected_slot(host,pid.to_u64(),0u32)
+    provide { marrow.SimHost(host) } { assert !u.still_held() && !u.awaiting_repeat(5u64) }
+    v.game_mode = marrow.GAME_MODE_ADVENTURE
+    marrow.sim_set_player_vitals(host,pid,.Some(v))
+    provide { marrow.SimHost(host) } {
+        assert change(pid,0u16,key,0u32,1i64)
+        assert !can_act(pid,p.dim) && !u.still_held()
+    }
+}
+
+test "Protection, chunk and both tool checks are independent requirements" {
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    let player = 42u32
+    let p = pos(0i32,16i32,64i32,1i32)
+    let eye = pos(0i32,15i32,64i32,1i32)
+    let _ = marrow.sim_add_player(host,player,p.dim,eye.center())
+    let state = 31u32
+    let allowed = marrow.TOOL_CHECK_KNOWN | marrow.TOOL_CHECK_CAN_HARVEST
+    let pick = prim.id_hash_full("minecraft:diamond_pickaxe")
+    marrow.sim_set_chunk_loaded(host,0i32,0i32,0i32,true)
+    marrow.sim_set_chunk_loaded(host,0i32,1i32,0i32,true)
+    marrow.sim_set_player_may_interact(host,player,p.dim,p.x,p.y,p.z,true)
+    marrow.sim_set_block_destroy_info(host,player,p.dim,p.x,p.y,p.z,marrow.block_destroy_info_new(state,0.1f32,false))
+    marrow.sim_set_block_meta(host,state,.Some(marrow.BlockMeta {
+        block_hash: prim.id_hash_full("minecraft:stone"), block_item_hash: 0u64, clone_item_hash: 0u64,
+        fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: state, light_emission: 0u8, flags: 0u8,
+    }))
+    marrow.sim_set_block_tool_check(host,player,0u32,state,allowed)
+    marrow.sim_set_tool_check_for(host,pick,state,marrow.TOOL_CHECK_KNOWN)
+    provide { marrow.SimHost(host) } {
+        marrow.WorldWrite.set_block(p.dim,p.x,p.y,p.z,state)
+        assert !eligible(player,0u16,p,state)
+    }
+    marrow.sim_set_tool_check_for(host,pick,state,allowed)
+    provide { marrow.SimHost(host) } {
+        assert loaded_path(eye,p) && eligible(player,0u16,p,state)
+        assert !eligible(player,0u16,p,state + 1u32)
+    }
+    marrow.sim_set_block_tool_check(host,player,0u32,state,marrow.TOOL_CHECK_KNOWN)
+    provide { marrow.SimHost(host) } { assert !eligible(player,0u16,p,state) }
+    marrow.sim_set_block_tool_check(host,player,0u32,state,allowed)
+    marrow.sim_set_player_may_interact(host,player,p.dim,p.x,p.y,p.z,false)
+    provide { marrow.SimHost(host) } { assert !eligible(player,0u16,p,state) }
+    marrow.sim_set_player_may_interact(host,player,p.dim,p.x,p.y,p.z,true)
+    marrow.sim_set_chunk_loaded(host,0i32,1i32,0i32,false)
+    provide { marrow.SimHost(host) } {
+        assert !loaded_path(eye,p) && !eligible(player,0u16,p,state)
+    }
+}

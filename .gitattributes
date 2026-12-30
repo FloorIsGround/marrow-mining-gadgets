@@ -1,0 +1,9 @@
+*.blood text eol=lf
+*.blood.in text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.tsv -text
+mod/assets/** -text
+mod/data/** -text
+mod/LICENSE-UPSTREAM -text

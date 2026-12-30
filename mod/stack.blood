@@ -1,0 +1,164 @@
+namespace mininggadgets
+
+pub const SETTINGS: str = "mininggadgets:config"
+pub const CAPACITY: str = "mininggadgets:energy_capacity"
+pub const HEADER: u64 = 28u64
+pub const FULL: u64 = 244u64
+pub const MAX_STACK_BYTES: u64 = 65536u64
+
+/// Version 1 stores the cards in display order. The 27 filter hashes are
+/// omitted on a tool with no filter entries. FE has its own native component.
+pub fn encode_settings(r: Rig) -> Vec<u8> {
+    let size = HEADER
+    for key in r.filter { if key != 0u64 { size = FULL; break } }
+    let b = Vec.filled<u8>(size,0u8)
+    b[0u64] = 1u8
+    for i in 0u64..10u64 { b[1u64+i] = r.modules[i] }
+    wire.put_u32_le(mut b.view_of_mut(),11u64,r.disabled)
+    b[15u64] = r.reach
+    b[16u64] = r.size
+    b[17u64] = r.mode
+    b[18u64] = r.volume
+    b[19u64] = r.delay
+    b[20u64] = (if r.precision { 1u8 } else { 0u8 }) | (if r.fade { 2u8 } else { 0u8 })
+        | (if r.whitelist { 4u8 } else { 0u8 })
+    for i in 0u64..6u64 { b[21u64+i] = r.colors[i] }
+    if size == FULL {
+        for i in 0u64..27u64 { wire.put_u64_le(mut b.view_of_mut(),HEADER+i*8u64,r.filter[i]) }
+    }
+    b
+}
+
+pub fn decode_settings(b: [u8]) -> Option<Rig> {
+    if b.len() != HEADER && b.len() != FULL { return .None }
+    if b[0u64] != 1u8 || b[20u64] > 7u8 || b[27u64] != 0u8 { return .None }
+    let r = bare()
+    for i in 0u64..10u64 { r.modules[i] = b[1u64+i] }
+    r.disabled = wire.get_u32_le(b,11u64)
+    r.reach = b[15u64]
+    r.size = b[16u64]
+    r.mode = b[17u64]
+    r.volume = b[18u64]
+    r.delay = b[19u64]
+    r.precision = (b[20u64] & 1u8) != 0u8
+    r.fade = (b[20u64] & 2u8) != 0u8
+    r.whitelist = (b[20u64] & 4u8) != 0u8
+    for i in 0u64..6u64 { r.colors[i] = b[21u64+i] }
+    if b.len() == FULL {
+        for i in 0u64..27u64 { r.filter[i] = wire.get_u64_le(b,HEADER+i*8u64) }
+    }
+    if !r.valid() { return .None }
+    .Some(r)
+}
+
+/// Export the patch before retaining a device outside an inventory. Host
+/// metadata handles can be recycled, even within the same world.
+pub fn snapshot(meta: u32) -> Option<Vec<u8>> needs { marrow.WorldRead } {
+    if meta == 0u32 { return .Some(Vec.new<u8>()) }
+    if meta == marrow.META_ID_INVALID { return .None }
+    let raw: Vec<u8> = []
+    let size = marrow.WorldRead.component_export(meta,mut raw.view_of_mut())
+    if size < 1i64 || size.to_u64() > MAX_STACK_BYTES { return .None }
+    raw = Vec.filled<u8>(size.to_u64(),0u8)
+    if marrow.WorldRead.component_export(meta,mut raw.view_of_mut()) != size
+        || !component.is_valid_canonical_patch(raw.view_of()) { return .None }
+    .Some(move raw)
+}
+
+pub fn materialize(raw: [u8]) -> Option<u32> needs { marrow.WorldWrite } {
+    if raw.is_empty() { return .Some(0u32) }
+    if raw.len() > MAX_STACK_BYTES || !component.is_valid_canonical_patch(raw) { return .None }
+    let meta = marrow.WorldWrite.component_merge(0u32,raw)
+    if meta == marrow.META_ID_INVALID { return .None }
+    if meta == 0u32 && !component.is_empty_canonical_patch(raw) { return .None }
+    .Some(meta)
+}
+
+priv fn parse_patch(raw: [u8]) -> Option<component.ComponentPatch> {
+    if raw.is_empty() { return .Some(component.ComponentPatch.new()) }
+    component.decode_patch(raw)
+}
+
+pub fn read_rig(raw: [u8]) -> Option<Rig> {
+    if raw.is_empty() { return .Some(bare()) }
+    let .Some(p) = parse_patch(raw) else { return .None }
+    if p.is_removed(CAPACITY) || p.is_removed(SETTINGS) || p.is_removed(component.KEY_ENERGY) { return .None }
+    let r = bare()
+    if p.get_payload(SETTINGS) is .Some(settings) {
+        let .Some(decoded) = decode_settings(settings) else { return .None }
+        r = decoded
+    }
+    if p.get_payload(component.KEY_ENERGY) is .Some(fe) {
+        let .Some(n) = component.decode_energy_i64(fe) else { return .None }
+        if !std.bytes.eq(fe,component.encode_energy_i64(n).view_of()) { return .None }
+        r.energy = n
+    }
+    let expected = r.capacity()
+    if p.get_payload(CAPACITY) is .Some(data) {
+        let .Some(cap) = component.decode_energy_i64(data) else { return .None }
+        let tagged = component.encode_energy_i64(cap)
+        if cap != expected || !std.bytes.eq(data,tagged.view_of()) { return .None }
+    } else if expected != BASE_FE { return .None }
+    if !r.valid() { return .None }
+    .Some(r)
+}
+
+/// Only these two enchantments belong to the gadget. Other enchantments
+/// and all unrelated name, lore and mod metadata must survive edits.
+priv fn set_harvest(mut p: component.ComponentPatch, r: Rig) -> bool {
+    let kept: Vec<component.EnchantmentEntry> = []
+    if p.get_payload(component.KEY_ENCHANTMENTS) is .Some(raw) {
+        let .Some(entries) = component.decode_enchantments_payload(raw) else { return false }
+        for entry in entries {
+            match entry.id {
+                .Named(name) => {
+                    if name == "minecraft:silk_touch" || name == "minecraft:fortune" { continue }
+                    kept.push(component.EnchantmentEntry { id: .Named(name.clone()), level: entry.level })
+                },
+                .Numeric(num) => kept.push(component.EnchantmentEntry { id: .Numeric(num), level: entry.level }),
+            }
+        }
+    }
+    if r.level(SILK) > 0u8 {
+        kept.push(component.EnchantmentEntry { id: .Named("minecraft:silk_touch"), level: 1i32 })
+    } else if r.level(FORTUNE) > 0u8 {
+        kept.push(component.EnchantmentEntry { id: .Named("minecraft:fortune"), level: r.level(FORTUNE).to_i32() })
+    }
+    if kept.is_empty() {
+        let _ = p.clear_key(component.KEY_ENCHANTMENTS)
+    } else {
+        let data = component.encode_enchantments_payload(kept.view_of())
+        if data.is_empty() { return false }
+        p.set_key(component.KEY_ENCHANTMENTS,data.view_of())
+    }
+    true
+}
+
+pub fn with_rig(raw: [u8], r: Rig) -> Option<Vec<u8>> {
+    if !r.valid() { return .None }
+    let .Some(p) = parse_patch(raw) else { return .None }
+    let settings = encode_settings(r)
+    p.set_key(SETTINGS, settings.view_of())
+    let energy = component.encode_energy_i64(r.energy)
+    p.set_key(component.KEY_ENERGY, energy.view_of())
+    let cap = r.capacity()
+    if cap == BASE_FE {
+        let _ = p.clear_key(CAPACITY)
+    } else {
+        let payload = component.encode_energy_i64(cap)
+        p.set_key(CAPACITY, payload.view_of())
+    }
+    let fill = if r.module(BATTERY) == CREATIVE_CELL { 1.0f64 } else { r.energy.to_f64() / cap.to_f64() }
+    let red = std.num.min(255u32, ((1.0f64 - fill)*510.0f64).to_u32())
+    let green = std.num.min(255u32, (fill*510.0f64).to_u32())
+    let bar = component.encode_bar_payload((fill*13.0f64+0.5f64).to_u8(), (red << 16u32) | (green << 8u32))
+    p.set_key(component.KEY_BAR,bar)
+    if !set_harvest(mut p,r) { return .None }
+    let .Some(bytes) = component.encode_patch_checked(p) else { return .None }
+    if bytes.len() > MAX_STACK_BYTES { return .None }
+    .Some(move bytes)
+}
+
+pub fn device(key: u64, meta: u32) -> marrow.StackHandle {
+    marrow.StackHandle { key: resource.key_from_bits(key), amount: 1i64, aux_val: meta.to_u64() }
+}

@@ -1,0 +1,143 @@
+namespace mininggadgets
+
+pub const RENDER_CHANNEL: str = "mininggadgets:laser"
+
+pub struct Ray {
+    pub pid: u32
+    pub dim: i32
+    pub origin: marrow.Vec3d
+    pub target: marrow.Vec3d
+    pub colors: [u8;6]
+    pub volume: u8
+    pub left: bool
+    pub debug: bool
+}
+
+pub struct Link {
+    pub ray: Ray
+    pub idle: u8
+    pub sound_age: u8
+    pub audible: bool
+}
+
+@derive(Copy)
+pub struct Fragment {
+    pub p: Pos
+    pub state: u32
+    pub age: u8
+    pub fade: bool
+}
+
+pub fn write_point(mut raw: [u8], at: u64, v: marrow.Vec3d) {
+    wire.put_f64_le(mut raw,at,v.x)
+    wire.put_f64_le(mut raw,at+8u64,v.y)
+    wire.put_f64_le(mut raw,at+16u64,v.z)
+}
+
+pub fn read_point(b: [u8], at: u64) -> Option<marrow.Vec3d> {
+    if at > b.len() || b.len()-at < 24u64 { return .None }
+    let x = wire.get_f64_le(b,at)
+    let y = wire.get_f64_le(b,at+8u64)
+    let z = wire.get_f64_le(b,at+16u64)
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z)
+        || x < -30000001.0f64 || x > 30000001.0f64 || z < -30000001.0f64 || z > 30000001.0f64
+        || y < -2100.0f64 || y > 2100.0f64 { return .None }
+    .Some(marrow.Vec3d { x,y,z })
+}
+
+pub fn ray_frame(r: Ray) -> [u8;68] {
+    let frame = [0u8;68]
+    frame[0u64] = 1u8
+    frame[1u64] = 1u8
+    frame[2u64] = r.volume
+    frame[3u64] = if r.left { 1u8 } else { 0u8 }
+    wire.put_u32_le(mut frame,4u64,r.pid)
+    wire.put_i32_le(mut frame,8u64,r.dim)
+    for i in 0u64..6u64 { frame[12u64+i] = r.colors[i] }
+    frame[18u64] = if r.debug { 1u8 } else { 0u8 }
+    write_point(mut frame,20u64,r.origin)
+    write_point(mut frame,44u64,r.target)
+    frame
+}
+
+pub fn read_ray(b: [u8]) -> Option<Ray> {
+    if b.len() != 68u64 || b[0u64] != 1u8 || b[1u64] != 1u8 || b[2u64] > 100u8 || b[3u64] > 1u8
+        || b[18u64] > 1u8 || b[19u64] != 0u8 { return .None }
+    let pid = wire.get_u32_le(b,4u64)
+    if pid == 0u32 { return .None }
+    let .Some(a) = read_point(b,20u64) else { return .None }
+    let .Some(t) = read_point(b,44u64) else { return .None }
+    let x = a.x-t.x
+    let y = a.y-t.y
+    let z = a.z-t.z
+    if x*x+y*y+z*z > 441.0f64 { return .None }
+    let colors = [0u8;6]
+    for i in 0u64..6u64 { colors[i] = b[12u64+i] }
+    .Some(Ray { pid, dim: wire.get_i32_le(b,8u64), origin: a, target: t, colors,
+        left: b[3u64] != 0u8, volume: b[2u64], debug: b[18u64] == 1u8 })
+}
+
+pub fn Pulse.emit(mut u: Pulse, aim: Aim, debug: bool) needs { marrow.WorldRead, marrow.Net } {
+    if u.emitting && u.progress%3u32 != 0u32 { return }
+    let .Some(v) = marrow.WorldRead.player_vitals(u.pid) else { return }
+    let left = (v.flags & marrow.PLAYER_FLAG_LEFT_HANDED) != 0u32
+    let a = aim.start
+    let d = std.num.max(0.0f64,aim.hit.dist.to_f64()-0.01f64)
+    let end = marrow.Vec3d { x: a.x+aim.dir.x*d, y: a.y+aim.dir.y*d, z: a.z+aim.dir.z*d }
+    let frame = ray_frame(Ray { pid: u.pid, dim: u.dim, origin: a, target: end,
+        colors: u.rig.colors, volume: u.rig.volume, left, debug })
+    u.last_chunk = (floor_cell(a.x)>>4i32,floor_cell(a.z)>>4i32)
+    let (x,z) = u.last_chunk
+    u.emitting = marrow.Net.send_tracking(u.dim,x,z,marrow.channel_hash(RENDER_CHANNEL),frame)
+}
+
+pub fn Pulse.quiet(mut u: Pulse) needs { marrow.Net } {
+    if !u.emitting { return }
+    u.emitting = false
+    let frame = [0u8;12]
+    frame[0u64] = 1u8
+    wire.put_u32_le(mut frame,4u64,u.pid)
+    wire.put_i32_le(mut frame,8u64,u.dim)
+    let (x,z) = u.last_chunk
+    let _ = marrow.Net.send_tracking(u.dim,x,z,marrow.channel_hash(RENDER_CHANNEL),frame)
+}
+
+/// Emit only states the host actually removed. These are four-frame
+/// client projections, never placeholder block states or mining authority.
+pub fn Pulse.remnants(u: Pulse) needs { marrow.Net } {
+    let data = [0u8;363]
+    data[0u64] = 1u8
+    data[1u64] = 2u8
+    data[3u64] = if u.rig.fade { 1u8 } else { 0u8 }
+    write_pos(mut data[4u64..20u64],u.hit)
+    let n = 0u64
+    for t in u.tiles {
+        if !t.done || n >= 49u64 { continue }
+        let off = 20u64+n*7u64
+        data[off] = (t.p.x-u.hit.x+8i32).to_u8()
+        data[off+1u64] = (t.p.y-u.hit.y+8i32).to_u8()
+        data[off+2u64] = (t.p.z-u.hit.z+8i32).to_u8()
+        wire.put_u32_le(mut data,off+3u64,t.state)
+        n += 1u64
+    }
+    if n == 0u64 { return }
+    data[2u64] = n.to_u8()
+    let _ = marrow.Net.send_tracking(u.dim,u.hit.x>>4i32,u.hit.z>>4i32,marrow.channel_hash(RENDER_CHANNEL),data[0u64..20u64+n*7u64])
+}
+
+pub fn fragments(b: [u8]) -> Vec<Fragment> {
+    let result: Vec<Fragment> = []
+    if b.len() < 27u64 || b[0u64] != 1u8 || b[1u64] != 2u8 || b[2u64] > 49u8
+        || b[3u64] > 1u8 || b.len() != 20u64+7u64*b[2u64].to_u64() { return result }
+    let center = read_pos(b[4u64..20u64])
+    if !center.sane() { return result }
+    for i in 0u64..b[2u64].to_u64() {
+        let off = 20u64+i*7u64
+        let state = wire.get_u32_le(b,off+3u64)
+        if state == 0u32 || b[off] > 16u8 || b[off+1u64] > 16u8 || b[off+2u64] > 16u8 { continue }
+        let p = pos(center.dim,center.x+b[off].to_i32()-8i32,
+            center.y+b[off+1u64].to_i32()-8i32,center.z+b[off+2u64].to_i32()-8i32)
+        if p.sane() { result.push(Fragment { p,state,age: 0u8,fade: b[3u64] != 0u8 }) }
+    }
+    result
+}

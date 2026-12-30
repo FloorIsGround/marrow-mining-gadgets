@@ -1,0 +1,213 @@
+namespace mininggadgets
+
+priv fn maxed() -> Rig {
+    let r = bare()
+    for id in [3u8,9u8,12u8,13u8,16u8,19u8,20u8,21u8,22u8,23u8] { let _ = r.install(id) }
+    r.energy = 8000000i64
+    r.volume = 77u8
+    r.delay = 9u8
+    r.mode = 2u8
+    r.precision = true
+    r.fade = true
+    r.whitelist = false
+    r.colors = [1u8,2u8,3u8,4u8,5u8,6u8]
+    let _ = r.set_filter(0u64,prim.id_hash_full("minecraft:cobblestone"))
+    let _ = r.set_filter(26u64,prim.id_hash_full("minecraft:gravel"))
+    r
+}
+
+test "Component patch round trip retains sibling payloads, names and removed entries" {
+    let p = component.ComponentPatch.new()
+    p.set_key("example:owner",[1u8,8u8,5u8])
+    p.set_key("minecraft:custom_name","example")
+    p.remove_key("example:cleared")
+    let .Some(data) = component.encode_patch_checked(p) else { assert false; return }
+    let r = maxed()
+    let .Some(bytes) = with_rig(data.view_of(),r) else { assert false; return }
+    let .Some(next) = component.decode_patch(bytes.view_of()) else { assert false; return }
+    assert std.bytes.eq(next.get_payload("example:owner") ?? [],[1u8,8u8,5u8])
+    assert std.bytes.eq(next.get_payload("minecraft:custom_name") ?? [],"example")
+    assert next.is_removed("example:cleared")
+    assert std.bytes.eq(next.get_payload(CAPACITY) ?? [],component.encode_energy_i64(10000000i64).view_of())
+    assert component.decode_energy_i64(next.get_payload(component.KEY_ENERGY) ?? []) == .Some(8000000i64)
+    assert read_rig(bytes.view_of()) == .Some(r.clone())
+    let .Some(out) = with_rig(bytes.view_of(),r) else { assert false; return }
+    assert std.bytes.eq(bytes.view_of(),out.view_of())
+}
+
+test "A flat catalog item needs no battery override and accepts a station energy patch" {
+    let p = component.ComponentPatch.new()
+    let fe = component.encode_energy_i64(20000i64)
+    p.set_key(component.KEY_ENERGY,fe.view_of())
+    let .Some(input) = component.encode_patch_checked(p) else { assert false; return }
+    let .Some(r) = read_rig(input.view_of()) else { assert false; return }
+    assert r.energy == 20000i64 && r.capacity() == BASE_FE
+    let .Some(ready) = with_rig(input.view_of(),r) else { assert false; return }
+    let .Some(parsed) = component.decode_patch(ready.view_of()) else { assert false; return }
+    assert !parsed.has_key(CAPACITY)
+    assert component.decode_bar_payload(parsed.get_payload(component.KEY_BAR) ?? []).is_some()
+}
+
+test "Charge and battery corruption fail closed" {
+    let p = component.ComponentPatch.new()
+    for n in [-1i64,1000001i64,999999999999i64] {
+        let energy = component.encode_energy_i64(n)
+        p.set_key(component.KEY_ENERGY,energy.view_of())
+        let .Some(bytes) = component.encode_patch_checked(p) else { assert false; return }
+        assert read_rig(bytes.view_of()).is_none()
+    }
+    p.set_key(component.KEY_ENERGY,component.encode_energy_i32(1i32).view_of())
+    let .Some(narrow) = component.encode_patch_checked(p) else { assert false; return }
+    assert read_rig(narrow.view_of()).is_none()
+    p.set_key(component.KEY_ENERGY,[0u8])
+    let .Some(bad) = component.encode_patch_checked(p) else { assert false; return }
+    assert read_rig(bad.view_of()).is_none()
+    let _ = p.clear_key(component.KEY_ENERGY)
+    let settings = encode_settings(maxed())
+    p.set_key(SETTINGS,settings.view_of())
+    let .Some(missing) = component.encode_patch_checked(p) else { assert false; return }
+    assert read_rig(missing.view_of()).is_none()
+    for n in [-2i64,0i64,9000000i64,5000000i64] {
+        let cap = component.encode_energy_i64(n)
+        p.set_key(CAPACITY,cap.view_of())
+        let .Some(bytes) = component.encode_patch_checked(p) else { assert false; return }
+        assert read_rig(bytes.view_of()).is_none()
+    }
+    p.set_key(CAPACITY,component.encode_energy_i32(10000000i32).view_of())
+    let .Some(other_tag) = component.encode_patch_checked(p) else { assert false; return }
+    assert read_rig(other_tag.view_of()).is_none()
+    p.remove_key(CAPACITY)
+    let .Some(removed) = component.encode_patch_checked(p) else { assert false; return }
+    assert read_rig(removed.view_of()).is_none()
+}
+
+test "Fortune and Silk Touch use native tool enchantments and retain other entries" {
+    let r = bare()
+    let p = component.ComponentPatch.new()
+    let base = component.EnchantmentEntry { id: .Named("minecraft:unbreaking"), level: 2i32 }
+    let original = component.encode_enchantments_payload([base])
+    p.set_key(component.KEY_ENCHANTMENTS,original.view_of())
+    let .Some(source) = component.encode_patch_checked(p) else { assert false; return }
+    assert r.install(12u8) && r.install(SILK)
+    let .Some(fortune) = with_rig(source.view_of(),r) else { assert false; return }
+    let .Some(ench) = component.decode_patch(fortune.view_of()) else { assert false; return }
+    let .Some(items) = component.decode_enchantments_payload(ench.get_payload(component.KEY_ENCHANTMENTS) ?? []) else { assert false; return }
+    assert items.len() == 2u64
+    let found = false
+    for x in items {
+        if x.id is .Named(name) { if name == "minecraft:fortune" && x.level == 3i32 { found = true } }
+    }
+    assert found && r.toggle(SILK)
+    let .Some(silk) = with_rig(fortune.view_of(),r) else { assert false; return }
+    let .Some(second) = component.decode_patch(silk.view_of()) else { assert false; return }
+    let .Some(remaining) = component.decode_enchantments_payload(second.get_payload(component.KEY_ENCHANTMENTS) ?? []) else { assert false; return }
+    assert remaining.len() == 2u64
+    for x in remaining {
+        if x.id is .Named(name) { assert name == "minecraft:unbreaking" || name == "minecraft:silk_touch" }
+    }
+    assert r.uninstall(SILK)
+    let .Some(final) = with_rig(silk.view_of(),r) else { assert false; return }
+    let .Some(clean) = component.decode_patch(final.view_of()) else { assert false; return }
+    assert std.bytes.eq(clean.get_payload(component.KEY_ENCHANTMENTS) ?? [],original.view_of())
+}
+
+test "Unversioned, truncated, sparse and out-of-range settings are rejected" {
+    let base = encode_settings(bare())
+    assert base.len() == HEADER
+    for i in 0u64..HEADER { assert decode_settings(base[0u64..i]).is_none() }
+    let full = encode_settings(maxed())
+    assert full.len() == FULL
+    for i in HEADER+1u64..FULL { assert decode_settings(full[0u64..i]).is_none() }
+    for i in [0u64,1u64,11u64,15u64,16u64,17u64,18u64,19u64,20u64,27u64] {
+        let b = encode_settings(bare())
+        b[i] = 255u8
+        assert decode_settings(b.view_of()).is_none()
+    }
+    base[2u64] = MAGNET
+    assert decode_settings(base.view_of()).is_none()
+    base[1u64] = MAGNET
+    assert decode_settings(base.view_of()).is_none()
+}
+
+test "A filter and energy survive a table checkpoint without a server component handle" {
+    let p = pos(-1i32,22i32,-27i32,-19i32)
+    let t = empty_bench(p,51u64)
+    let r = maxed()
+    t.key = prim.id_hash(NS,"mininggadget_fancy")
+    let .Some(data) = with_rig([],r) else { assert false; return }
+    t.patch = move data
+    let .Some(checkpoint) = encode_bench(t) else { assert false; return }
+    let .Some(back) = decode_bench(p,checkpoint.view_of()) else { assert false; return }
+    assert t.key == back.key && t.revision == back.revision
+    assert read_rig(back.patch.view_of()) == .Some(r)
+    let other = pos(0i32,22i32,-27i32,-19i32)
+    assert table_key(p) != table_key(other)
+    assert decode_bench(other,checkpoint.view_of()).is_none()
+    for i in 0u64..checkpoint.len() {
+        let saved = checkpoint[i]
+        checkpoint[i] = saved ^ 1u8
+        assert decode_bench(p,checkpoint.view_of()).is_none()
+        checkpoint[i] = saved
+        assert decode_bench(p,checkpoint[0u64..i]).is_none()
+    }
+}
+
+test "Table storage separates absent, unreadable and damaged records" {
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    let p = pos(0i32,3i32,65i32,5i32)
+    provide { marrow.SimHost(host) } {
+        let .Some(initial) = bench_at(p) else { assert false; return }
+        assert initial.revision == 0u64 && initial.key == 0u64
+        assert store(empty_bench(p,9u64))
+    }
+    marrow.sim_fail_save_reads(host,0u16,1u16)
+    provide { marrow.SimHost(host) } {
+        assert bench_at(p).is_none()
+        let .Some(restored) = bench_at(p) else { assert false; return }
+        assert restored.revision == 9u64
+        assert marrow.Save.save_blob(table_key(p),"bad")
+        assert bench_at(p).is_none()
+    }
+}
+
+test "Two player round trip spends one plain card and returns one gadget" {
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    let p = pos(0i32,3i32,65i32,5i32)
+    let a = 7u32
+    let b = 12u32
+    let _ = marrow.sim_add_player(host,a,p.dim,p.center())
+    let _ = marrow.sim_add_player(host,b,p.dim,p.center())
+    let tool = prim.id_hash(NS,"mininggadget_simple")
+    let card = module_item(2u8)
+    marrow.sim_set_item_max_stack(host,tool,0u32,1u32)
+    marrow.sim_set_item_max_stack(host,card,0u32,64u32)
+    provide { marrow.SimHost(host) } {
+        assert change(a,1u16,tool,0u32,1i64)
+        assert change(b,5u16,card,0u32,3i64)
+        let .Some(t) = bench_at(p) else { assert false; return }
+        assert t.insert(a,1u16,marrow.WorldRead.player_slot_get(a,1u16))
+        assert !t.insert(a,1u16,device(tool,0u32))
+        let .Some(u) = bench_at(p) else { assert false; return }
+        assert u.insert(b,5u16,marrow.WorldRead.player_slot_get(b,5u16))
+        let .Some(installed) = bench_at(p) else { assert false; return }
+        assert !installed.insert(b,5u16,marrow.WorldRead.player_slot_get(b,5u16))
+        assert marrow.WorldRead.player_slot_get(b,5u16).amount == 2i64
+        assert installed.take(a,marrow.STORAGE_SLOT_ANY,2u8)
+        assert !installed.take(b,marrow.STORAGE_SLOT_ANY,2u8)
+        assert !installed.take(b,41u16,BLANK)
+        assert !u.insert(b,5u16,marrow.WorldRead.player_slot_get(b,5u16))
+        assert marrow.WorldRead.player_slot_get(b,5u16).amount == 2i64
+        let .Some(after) = bench_at(p) else { assert false; return }
+        assert !after.take(b,marrow.STORAGE_SLOT_ANY,2u8)
+        assert after.take(b,41u16,BLANK)
+        let .Some(empty) = bench_at(p) else { assert false; return }
+        assert !empty.take(a,41u16,BLANK)
+        assert marrow.WorldRead.player_slot_get(b,41u16).key.bits == tool
+        put_away(b)
+        assert marrow.WorldRead.player_slot_get(b,41u16).amount == 0i64
+        assert marrow.WorldRead.player_slot_get(b,0u16).key.bits == tool
+        assert marrow.WorldRead.player_slot_get(a,0u16).key.bits == card
+    }
+}

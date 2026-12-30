@@ -1,0 +1,83 @@
+namespace mininggadgets
+
+pub const NS: str = "mininggadgets"
+pub const TABLE: str = "mininggadgets:modificationtable"
+pub const LAMP: str = "mininggadgets:minerslight"
+
+pub fn gadget(hash: u64) -> bool {
+    hash == prim.id_hash_full("mininggadgets:mininggadget")
+        || hash == prim.id_hash_full("mininggadgets:mininggadget_simple")
+        || hash == prim.id_hash_full("mininggadgets:mininggadget_fancy")
+}
+
+pub fn module_item(id: u8) -> u64 {
+    if id > VOID { return 0u64 }
+    prim.id_hash(NS, card_name(id))
+}
+
+priv fn item(mut pack: content.ContentPackBuilder, path: str, kind: u8) {
+    let laser = kind == content.ITEM_TOOL
+    pack.add_item_in_tab(NS, path, content.ItemDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        max_stack: if laser { 1u16 } else { 64u16 },
+        durability: 0u32, rarity: content.RARITY_COMMON, category: kind,
+        attack_dmg: 0.0f32, attack_speed: 0.0f32,
+        mining_speed: if laser { 8.0f32 } else { 0.0f32 },
+        harvest_tier: if laser { 3u8 } else { 0u8 },
+        enchantability: 0u16, armor_slot: content.ARMOR_NONE, armor_pts: 0.0f32,
+        toughness: 0.0f32, knockback_res: 0.0f32,
+        energy_cap: if laser { BASE_FE.to_u64() } else { 0u64 },
+        nutrition: 0u16, saturation: 0.0f32,
+        flags: if laser { content.ITEM_NO_ANVIL | content.ITEM_CONSUME_USE_CLIENT } else { 0u32 },
+        block_id: 0u32, model_id: 0u32, tab_id: content.CREATIVE_TAB_UNASSIGNED,
+    }, NS, "main")
+    if laser {
+        let props = content.item_extras_empty()
+        props.continuous_use_ticks = 72000u32
+        props.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE
+            | content.MITX_FLAG_EXPLICIT_START_USE
+        props.mineable_tag = "minecraft:mineable/pickaxe"
+        let _ = pack.set_item_extras(NS, path, props)
+    }
+}
+
+pub fn register_content(mut pack: content.ContentPackBuilder) {
+    pack.add_block_with_sound(NS, "modificationtable", content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 2.0f32, blast_res: 3.0f32, light_level: 0u8,
+        min_tool_tier: 0u8, tool_kind_mask: content.TOOL_PICKAXE,
+        render_layer: content.RENDER_CUTOUT, flags: content.BLK_TICKLESS | content.BLK_EXPLOSION_IMMUNE,
+        state_bits: content.STATE_FACING, model_id: 0u32, loot_table_id: 0u32,
+        map_color: 0xFF525865u32,
+    }, .Metal)
+    // A table owns a stack at its position. Never separate a filled
+    // table from its storage with a piston or an unreported explosion.
+    let table = content.block_extras_default()
+    table.push_reaction = content.PUSH_IMMOVEABLE
+    let _ = pack.set_block_extras(NS, "modificationtable", table)
+    let base = content.QuarterBox.from_pixels(0i16, 0i16, 0i16, 16i16, 12i16, 16i16)
+    let _ = pack.set_block_shape_msh2(NS, "modificationtable", content.MSH2_STATE_DEFAULT, [base])
+    pack.add_block(NS, "minerslight", content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 0.0f32, blast_res: 0.0f32, light_level: 15u8,
+        min_tool_tier: 0u8, tool_kind_mask: 0u16, render_layer: content.RENDER_CUTOUT,
+        flags: content.BLK_TICKLESS | content.BLK_AIR | content.BLK_REPLACEABLE | content.BLK_NO_COLLISION,
+        state_bits: 0u16, model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+    })
+    pack.add_creative_tab_with_icon(NS, "main", "itemGroup.mininggadgets", content.CreativeTabDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        title_off: 0u32, title_len: 0u32, icon_item_id: content.CREATIVE_TAB_ICON_NONE,
+        sort_order: 0u16, flags: 0u16,
+    }, NS, "mininggadget")
+    item(mut pack, "mininggadget", content.ITEM_TOOL)
+    item(mut pack, "mininggadget_fancy", content.ITEM_TOOL)
+    item(mut pack, "mininggadget_simple", content.ITEM_TOOL)
+    item(mut pack, "modificationtable", content.ITEM_BLOCK_ITEM)
+    for id in 0u8..24u8 { item(mut pack, card_name(id), content.ITEM_UPGRADE) }
+    for event in ["mining_laser_start1", "mining_laser_loop", "mining_laser_end1"] {
+        pack.add_sound(NS, event, "", content.SoundDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32, subtitle_off: 0u32,
+            subtitle_len: 0u32, volume: 1.0f32, pitch: 1.0f32, range: 16.0f32, flags: 0u32,
+        })
+    }
+}

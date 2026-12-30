@@ -1,0 +1,20 @@
+Mod {
+    id: "mininggadgets"
+    name: "Mining Gadgets (Unofficial Marrow Port)"
+    version: "0.1.0"
+    side: .Both
+    sdk: "^0.3.25"
+    mc: ["26.4.1"]
+    license: "MIT"
+    description: "Three FE-powered mining lasers with interchangeable upgrades. An independent Marrow port of Direwolf20’s Mining Gadgets."
+    repo: "https://github.com/FloorIsGround/marrow-mining-gadgets"
+    authors: ["Mining Gadgets for Marrow contributors"]
+    contributors: [
+        Credit { name: "Direwolf20", role: "Original mod", homepage: "https://www.curseforge.com/minecraft/mc-mods/mining-gadgets" },
+        Credit { name: "ErrorMikey, ItsTheBdoge, Rorax, Soaryn and Ridanisaurus", role: "Original design and assets", homepage: "https://github.com/Direwolf20-MC/MiningGadgets" },
+    ]
+    include_c_tags: true
+    caps: [.WorldRead, .WorldWrite, .Net, .Hud, .Input, .Render, .Assets, .Save]
+    hooks: [.Init, .ItemAction, .BlockBreak, .BlockBreakCommitted, .BlockInteract, .NetC2s, .NetS2c, .ItemTooltip, .Hud2d, .WorldRenderInstanced, .ClientTick, .LootModify, .WorldLoad, .ServerTick, .PlayerLeave, .PlayerDeath, .Shutdown]
+    deps: []
+}

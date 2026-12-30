@@ -1,0 +1,65 @@
+namespace mgfixture
+
+pub fn offer(pid: u32, name: str, fe: i64, modules: [u8], side: u8, precision: bool)
+    needs { marrow.Core, marrow.WorldWrite } {
+    let p = component.ComponentPatch.new()
+    let energy = component.encode_energy_i64(fe)
+    p.set_key(component.KEY_ENERGY,energy.view_of())
+    if !modules.is_empty() {
+        let b = [0u8;28]
+        b[0u64] = 1u8
+        for i in 0u64..modules.len() { b[1u64+i] = modules[i] }
+        b[15u64] = 5u8
+        b[16u64] = side
+        b[18u64] = 70u8
+        b[20u64] = if precision { 5u8 } else { 4u8 }
+        for i in 21u64..25u64 { b[i] = 255u8 }
+        p.set_key("mininggadgets:config",b)
+    }
+    let .Some(raw) = component.encode_patch_checked(p) else { return }
+    let meta = marrow.WorldWrite.component_merge(0u32,raw.view_of())
+    let ok = marrow.WorldWrite.player_give(pid,prim.id_hash("mininggadgets",name),meta,1u32)
+    if !ok { marrow.Core.log(.Error,"MG_FIXTURE_FAILED") }
+}
+
+pub fn on_player_join() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let e = marrow.Core.event_context()
+    let pid = e.player_id
+    if marrow.WorldRead.player_slot_get(pid,0u16).amount > 0i64 { return }
+    offer(pid,"mininggadget_simple",1000000i64,[17u8,22u8],3u8,true)
+    offer(pid,"mininggadget_fancy",1000000i64,[20u8,22u8],1u8,false)
+    offer(pid,"mininggadget",1000000i64,[21u8,22u8],1u8,false)
+    offer(pid,"mininggadget_simple",1000000i64,[],1u8,false)
+    offer(pid,"mininggadget_simple",199i64,[],1u8,false)
+    offer(pid,"mininggadget_simple",200i64,[],1u8,false)
+    offer(pid,"mininggadget",1799i64,[17u8],3u8,false)
+    offer(pid,"mininggadget",1800i64,[17u8],3u8,false)
+}
+
+/// Every recipe goes through Minecraft's live recipe manager. Use a
+/// single example item for a tag and check output identity and count.
+pub fn check_recipe(names: [str], expected: str) -> bool needs { marrow.WorldRead, marrow.Core } {
+    let grid = [marrow.stack_handle_empty();9]
+    let rest = [marrow.stack_handle_empty();9]
+    for i in 0u64..9u64 {
+        grid[i] = marrow.StackHandle {
+            key: resource.key_from_bits(prim.id_hash_full(names[i])), amount: 1i64, aux_val: 0u64
+        }
+    }
+    let result = marrow.WorldRead.match_crafting(0i32,3u8,3u8,grid,mut rest)
+    if result.key.bits == prim.id_hash_full(expected) && result.amount == 1i64 { return true }
+    marrow.Core.log(.Error,"MG_RECIPE_FAILED ${expected}")
+    false
+}
+
+pub struct Progress { pub done: bool }
+pub fn fresh() -> Progress { Progress { done: false } }
+
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead } {
+    let .Some(lease) = marrow.state_claim_server<Progress>(fresh) else { return }
+    if !lease.value.done && marrow.WorldRead.world_info(0i32).is_some() {
+        lease.value.done = true
+        verify_recipes()
+    }
+    marrow.state_release(move lease)
+}

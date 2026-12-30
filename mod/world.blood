@@ -1,0 +1,87 @@
+namespace mininggadgets
+
+pub fn Pos.loaded(p: Pos) -> bool needs { marrow.WorldRead } {
+    p.sane() && marrow.WorldRead.is_loaded(p.dim,p.x >> 4i32,p.z >> 4i32)
+}
+
+pub fn Pos.state(p: Pos) -> u32 needs { marrow.WorldRead } {
+    marrow.WorldRead.get_block(p.dim,p.x,p.y,p.z)
+}
+
+pub fn Pos.allowed(p: Pos, pid: u32) -> bool needs { marrow.WorldRead } {
+    p.loaded() && marrow.WorldRead.player_may_interact(pid,p.dim,p.x,p.y,p.z)
+}
+
+pub fn Pos.center(p: Pos) -> marrow.Vec3d {
+    marrow.Vec3d { x: p.x.to_f64()+0.5f64, y: p.y.to_f64()+0.5f64, z: p.z.to_f64()+0.5f64 }
+}
+
+pub fn hit_pos(h: marrow.BlockHit) -> Pos {
+    pos(h.dim,h.x,h.y,h.z)
+}
+
+pub fn can_act(pid: u32, dim: i32) -> bool needs { marrow.WorldRead } {
+    if pid == 0u32 || marrow.WorldRead.player_dim(pid) != dim { return false }
+    let .Some(v) = marrow.WorldRead.player_vitals(pid) else { return false }
+    v.health > 0.0f32 && (v.flags & marrow.PLAYER_FLAG_DEAD) == 0u32
+        && (v.game_mode == marrow.GAME_MODE_SURVIVAL || v.game_mode == marrow.GAME_MODE_CREATIVE)
+}
+
+pub fn look(yaw: f32, pitch: f32) -> marrow.Vec3d {
+    let y = yaw.to_f64() * 0.017453292519943295f64
+    let p = pitch.to_f64() * 0.017453292519943295f64
+    let stride = std.f64.cos(p)
+    marrow.Vec3d { x: -std.f64.sin(y)*stride, y: -std.f64.sin(p), z: std.f64.cos(y)*stride }
+}
+
+pub struct Aim {
+    pub start: marrow.Vec3d
+    pub dir: marrow.Vec3d
+    pub foot: i32
+    pub hit: marrow.BlockHit
+}
+
+/// Refuse even a brief gap across an unloaded chunk. Distance is at most
+/// 20 blocks, so the bounding rectangle spans at most 3 by 3 chunks.
+pub fn loaded_path(a: Pos, b: Pos) -> bool needs { marrow.WorldRead } {
+    if !a.sane() || !b.sane() || a.dim != b.dim { return false }
+    let x0 = std.num.min(a.x,b.x) >> 4i32
+    let x1 = std.num.max(a.x,b.x) >> 4i32
+    let z0 = std.num.min(a.z,b.z) >> 4i32
+    let z1 = std.num.max(a.z,b.z) >> 4i32
+    if x1-x0 > 2i32 || z1-z0 > 2i32 { return false }
+    for x in x0..x1+1i32 {
+        for z in z0..z1+1i32 { if !marrow.WorldRead.is_loaded(a.dim,x,z) { return false } }
+    }
+    true
+}
+
+pub fn trace(pid: u32, dim: i32, reach: u8) -> Option<Aim> needs { marrow.WorldRead } {
+    let .Some((feet,yaw,pitch)) = marrow.WorldRead.player_pose(pid) else { return .None }
+    let .Some(height) = marrow.WorldRead.player_eye_height(pid) else { return .None }
+    if !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch) || !std.f32.is_finite(height)
+        || !std.f64.is_finite(feet.x) || !std.f64.is_finite(feet.y) || !std.f64.is_finite(feet.z)
+        || reach == 0u8 || reach > 20u8 || height <= 0.0f32 || height > 32.0f32 { return .None }
+    let start = marrow.Vec3d { x: feet.x, y: feet.y+height.to_f64(), z: feet.z }
+    let dir = look(yaw,pitch)
+    let .Some(hit) = marrow.WorldRead.raycast_shapes(dim,start,dir,reach.to_f32(),marrow.RAYCAST_COLLISION) else { return .None }
+    let eye = pos(dim,floor_cell(start.x),floor_cell(start.y),floor_cell(start.z))
+    if hit.face > 5u8 || hit.dim != dim || hit.block_id == 0u32 || !std.f32.is_finite(hit.dist)
+        || hit.dist < 0.0f32 || hit.dist > reach.to_f32() || !loaded_path(eye,hit_pos(hit)) { return .None }
+    .Some(Aim { start, dir, foot: floor_cell(feet.y), hit })
+}
+
+/// Re-check the actual held tool *and* a normal diamond pick. A command-
+/// supplied tool patch must not turn an unharvestable block into a drop.
+pub fn eligible(pid: u32, slot: u16, p: Pos, state: u32) -> bool needs { marrow.WorldRead } {
+    if state == 0u32 || !p.allowed(pid) { return false }
+    let .Some(info) = marrow.WorldRead.block_destroy_info(pid,p.dim,p.x,p.y,p.z) else { return false }
+    if info.state_id != state || info.restricted || info.nonpositive { return false }
+    let actual = marrow.WorldRead.block_tool_check(pid,slot.to_u32(),state)
+    let pick = marrow.WorldRead.block_tool_check_for(prim.id_hash_full("minecraft:diamond_pickaxe"),0u32,state)
+    let required = marrow.TOOL_CHECK_KNOWN | marrow.TOOL_CHECK_CAN_HARVEST
+    if (actual & pick & required) != required { return false }
+    let .Some(meta) = marrow.WorldRead.block_meta(state) else { return false }
+    meta.block_hash != prim.id_hash_full(LAMP) && meta.block_hash != prim.id_hash_full("minecraft:water")
+        && meta.block_hash != prim.id_hash_full("minecraft:lava") && meta.block_hash != prim.id_hash_full("minecraft:bedrock")
+}

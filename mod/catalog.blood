@@ -1,0 +1,183 @@
+namespace mininggadgets
+
+pub fn gadget_title(key: u64) -> str {
+    if key == prim.id_hash_full("mininggadgets:mininggadget_simple") { return "Mining Gadget MK1" }
+    if key == prim.id_hash_full("mininggadgets:mininggadget_fancy") { return "Mining Gadget MK2" }
+    "Mining Gadget MK3"
+}
+
+pub fn upgrade_title(id: u8) -> str {
+    let level = if id > 0u8 { id-family(id)+1u8 } else { 0u8 }
+    match family(id) {
+        1u8 => if id == CREATIVE_CELL { "Creative Battery" } else { "Battery, Tier ${level}" },
+        5u8 => "Efficiency, Tier ${level}",
+        10u8 => "Fortune, Tier ${level}",
+        13u8 => "Silk touch",
+        14u8 => "Range, Tier ${level}",
+        17u8 => {
+            let size = level.to_u32()*2u32+1u32
+            "${size}x${size}"
+        },
+        20u8 => "Freezing",
+        21u8 => "Light Placer",
+        22u8 => "Magnet",
+        23u8 => "Void Junk",
+        _ => "Blank Upgrade Module",
+    }
+}
+
+pub fn compact(n: i64) -> str {
+    let scale = if n >= 1000000000i64 { 1000000000i64 } else if n >= 1000000i64 { 1000000i64 }
+        else if n >= 1000i64 { 1000i64 } else { 1i64 }
+    if scale == 1i64 { return "${n}.0" }
+    let symbol = if scale == 1000i64 { "k" } else if scale == 1000000i64 { "M" } else { "G" }
+    let whole = n/scale
+    let tenth = (n%scale)/(scale/10i64)
+    "${whole}.${tenth}${symbol}"
+}
+
+priv fn three(n: i64) -> str {
+    if n < 10i64 { return "00${n}" }
+    if n < 100i64 { return "0${n}" }
+    "${n}"
+}
+
+pub fn grouped(n: i64) -> str {
+    if n < 1000i64 { return "${n}" }
+    let s = three(n%1000i64)
+    let left = n/1000i64
+    if left < 1000i64 { return "${left},${s}" }
+    let k = three(left%1000i64)
+    let m = left/1000i64
+    if m < 1000i64 { return "${m},${k},${s}" }
+    let millions = three(m%1000i64)
+    let billions = m/1000i64
+    "${billions},${millions},${k},${s}"
+}
+
+pub fn details(r: Rig, shift: bool) -> Vec<str> {
+    let lines: Vec<str> = []
+    if shift {
+        let cost = r.cost()
+        lines.push("§cPer Block Cost: ${cost}")
+        lines.push("§bCurrent Upgrades:")
+        for id in r.modules {
+            if id == BLANK { break }
+            let name = upgrade_title(id)
+            let tone = if (r.disabled & bit(id)) != 0u32 { "§8" } else { "§7" }
+            lines.push("${tone} - Upgrade: ${name}")
+        }
+    } else { lines.push("§7Hold shift to show upgrades") }
+    let amount = if shift { grouped(r.energy) } else { compact(r.energy) }
+    let capacity = if shift { grouped(r.capacity()) } else { compact(r.capacity()) }
+    lines.push("§aEnergy: ${amount}/${capacity}")
+    lines
+}
+
+pub fn card_details(id: u8) -> Vec<str> {
+    let lines: Vec<str> = []
+    let level = id-family(id)+1u8
+    match family(id) {
+        1u8 => {
+            let r = bare()
+            let _ = r.install(id)
+            let total = compact(r.capacity())
+            lines.push("§bBattery Boost: ${total}")
+            if id == CREATIVE_CELL { lines.push("§7Mine without spending energy") }
+            else { lines.push("§7Upgrades the internal capacitors") }
+        },
+        5u8 => lines.push("§7Increases mining speed"),
+        10u8 => lines.push("§7Uses Fortune for block drops"),
+        13u8 => lines.push("§7Collects blocks with Silk Touch"),
+        14u8 => {
+            let reach = (level+1u8)*5u8
+            lines.push("§bRange: ${reach} blocks")
+        },
+        17u8 => lines.push("§7Increases the mining area"),
+        20u8 => lines.push("§7Freezes nearby water and lava sources"),
+        21u8 => lines.push("§7Places a light in dark tunnels"),
+        22u8 => lines.push("§7Sends drops to your inventory"),
+        23u8 => lines.push("§7Filters drops with a Keep or Destroy List"),
+        _ => {},
+    }
+    let cost = fee(id)
+    if cost > 0i64 { lines.push("§c+${cost} FE per block") }
+    if id == FREEZE || id == LIGHT { lines.push("§c100 FE per placement") }
+    lines
+}
+
+pub fn on_item_tooltip() needs { marrow.Ui, marrow.WorldRead } {
+    let .Some(t) = marrow.Ui.tooltip_context() else { return }
+    if t.kind != marrow.TOOLTIP_KIND_LINES || (t.flags & marrow.TOOLTIP_FLAG_HIDE_TOOLTIP) != 0u32 { return }
+    if gadget(t.item_hash) {
+        let .Some(data) = snapshot(t.meta_id) else { return }
+        let .Some(r) = read_rig(data.view_of()) else { return }
+        let lines = details(r,(t.flags & marrow.TOOLTIP_FLAG_SHIFT) != 0u32)
+        for line in lines { let _ = marrow.Ui.tooltip_add_line(line,WHITE,0u8) }
+    } else {
+        let id = card_id(t.item_hash)
+        if id == BLANK { return }
+        let title = upgrade_title(id)
+        let _ = marrow.Ui.tooltip_set_name("Upgrade: ${title}",WHITE,0u8)
+        let lines = card_details(id)
+        for line in lines { let _ = marrow.Ui.tooltip_add_line(line,WHITE,0u8) }
+    }
+}
+
+/// Creative order follows the observed catalog. Stored module IDs never
+/// depend on display order, so reordering a tab preserves saved stacks.
+pub const CREATIVE_ORDER: [u8;24] = [
+    BLANK, SILK, VOID, MAGNET, 17u8, 18u8, 19u8, LIGHT, FREEZE, 10u8, 11u8, 12u8,
+    14u8, 15u8, 16u8, 1u8, 2u8, 3u8, CREATIVE_CELL, 5u8, 6u8, 7u8, 8u8, 9u8,
+]
+
+pub fn setup_tab() -> bool needs { marrow.Ui } {
+    let full = bare()
+    full.energy = BASE_FE
+    let .Some(data) = with_rig([],full) else { return false }
+    let charged = marrow.Ui.component_intern_client(data.view_of())
+    if charged == marrow.META_ID_INVALID || charged == 0u32 { return false }
+    let list: Vec<marrow.CreativeTabStack> = []
+    for name in ["mininggadget_simple","mininggadget_fancy","mininggadget"] {
+        let key = prim.id_hash(NS,name)
+        list.push(marrow.CreativeTabStack { item_hash: key, meta_id: 0u32, flags: 0u32 })
+        list.push(marrow.CreativeTabStack { item_hash: key, meta_id: charged, flags: 0u32 })
+    }
+    list.push(marrow.CreativeTabStack { item_hash: prim.id_hash_full(TABLE), meta_id: 0u32, flags: 0u32 })
+    for i in CREATIVE_ORDER {
+        list.push(marrow.CreativeTabStack { item_hash: module_item(i), meta_id: 0u32, flags: 0u32 })
+    }
+    marrow.Ui.creative_tab_set_stacks(prim.id_hash(NS,"main"),0u64,0u32,marrow.CREATIVE_TAB_FLAG_REPLACE,list.view_of())
+}
+
+/// A virtual module has no corresponding stack for the vanilla tooltip
+/// hook. Use the same content in the native tooltip layer on both pages.
+pub fn card_hint(id: u8) needs { marrow.Ui, marrow.Input } {
+    let title = upgrade_title(id)
+    let lines = card_details(id)
+    hint("card.tip","Upgrade: ${title}",lines.view_of())
+}
+
+pub fn hint(key: str, title: str, lines: [str]) needs { marrow.Ui, marrow.Input } {
+    let (x,y) = marrow.Input.mouse_pos()
+    let (vw,vh) = marrow.Ui.viewport()
+    if vw < 16.0f32 || vh < 16.0f32 { return }
+    let flags = marrow.GLYPH_FLAG_SHADOW | marrow.GLYPH_FLAG_RICH
+    let width = marrow.Ui.measure_text(title,0u8,1.0f32,flags)
+    for line in lines { width = std.num.max(width,marrow.Ui.measure_text(line,0u8,1.0f32,flags)) }
+    let w = std.num.min(vw-4.0f32,std.f32.ceil(width)+8.0f32)
+    let h = std.num.min(vh-4.0f32,16.0f32+10.0f32*lines.len().to_f32()+if lines.is_empty() { 0.0f32 } else { 2.0f32 })
+    let left = std.f32.floor(std.num.clamp(if x+8.0f32+w <= vw-2.0f32 { x+8.0f32 }
+        else { x-8.0f32-w },2.0f32,vw-w-2.0f32))
+    let top = std.f32.floor(std.num.clamp(y-16.0f32,2.0f32,vh-h-2.0f32))
+    let plate = marrow.rect(left,top,w,h)
+    marrow.Ui.push_layer(.Tooltip)
+    marrow.Ui.nine_slice(theme.SPR_TOOLTIP,plate,1.0f32,false,WHITE)
+    marrow.Ui.push_clip(plate)
+    marrow.Ui.glyph_run(key,title,left+4.0f32,top+4.0f32,0u8,1.0f32,WHITE,flags)
+    for i in 0u64..lines.len() {
+        marrow.Ui.glyph_run("${key}.${i}",lines[i],left+4.0f32,top+16.0f32+i.to_f32()*10.0f32,0u8,1.0f32,0xAAAAAAFFu32,flags)
+    }
+    marrow.Ui.pop_clip()
+    marrow.Ui.pop_layer()
+}

@@ -1,0 +1,181 @@
+namespace mininggadgets
+
+/// A table can hold exactly one physical gadget. All viewers refer to the
+/// same persisted slot. No viewer or client owns an extra copy of it.
+pub struct Bench {
+    pub p: Pos
+    pub revision: u64
+    pub key: u64
+    pub patch: Vec<u8>
+}
+
+pub fn empty_bench(p: Pos, revision: u64) -> Bench {
+    Bench { p, revision, key: 0u64, patch: [] }
+}
+
+pub fn write_pos(mut out: [u8], p: Pos) {
+    wire.put_i32_le(mut out,0u64,p.dim)
+    wire.put_i32_le(mut out,4u64,p.x)
+    wire.put_i32_le(mut out,8u64,p.y)
+    wire.put_i32_le(mut out,12u64,p.z)
+}
+
+pub fn read_pos(b: [u8]) -> Pos {
+    pos(wire.get_i32_le(b,0u64),wire.get_i32_le(b,4u64),wire.get_i32_le(b,8u64),wire.get_i32_le(b,12u64))
+}
+
+pub fn table_key(p: Pos) -> u64 {
+    let loc = [0u8;16]
+    write_pos(mut loc,p)
+    std.hash.xxh64(loc,prim.id_hash_full(TABLE))
+}
+
+pub fn encode_bench(t: Bench) -> Option<Vec<u8>> {
+    if !t.p.sane() || t.patch.len() > MAX_STACK_BYTES || t.revision == 0u64 || t.revision == 0xFFFFFFFFFFFFFFFFu64 { return .None }
+    if t.key == 0u64 {
+        if !t.patch.is_empty() { return .None }
+    } else if !gadget(t.key) || read_rig(t.patch.view_of()).is_none() { return .None }
+    let data = Vec.filled<u8>(44u64 + t.patch.len(),0u8)
+    let end = data.len()-8u64
+    write_pos(mut data.view_of_mut(),t.p)
+    wire.put_u32_le(mut data.view_of_mut(),16u64,0x0154474Du32)
+    wire.put_u64_le(mut data.view_of_mut(),20u64,t.revision)
+    wire.put_u64_le(mut data.view_of_mut(),28u64,t.key)
+    for i in 0u64..t.patch.len() { data[i+36u64] = t.patch[i] }
+    let sum = std.hash.xxh64(data[0u64..end],0u64)
+    wire.put_u64_le(mut data.view_of_mut(),end,sum)
+    .Some(move data)
+}
+
+/// Only the host's explicit absent status is an empty table. An unreadable
+/// blob, wrong address, future version or invalid patch is never overwritten.
+pub fn decode_bench(p: Pos, data: [u8]) -> Option<Bench> {
+    if !p.sane() || data.len() < 44u64 || data.len() > MAX_STACK_BYTES + 44u64 { return .None }
+    let end = data.len()-8u64
+    if read_pos(data) != p || wire.get_u32_le(data,16u64) != 0x0154474Du32
+        || std.hash.xxh64(data[0u64..end],0u64) != wire.get_u64_le(data,end) { return .None }
+    let rev = wire.get_u64_le(data,20u64)
+    if rev == 0u64 || rev == 0xFFFFFFFFFFFFFFFFu64 { return .None }
+    let t = empty_bench(p,rev)
+    t.key = wire.get_u64_le(data,28u64)
+    let patch = data[36u64..end]
+    if t.key == 0u64 {
+        if !patch.is_empty() { return .None }
+    } else if !gadget(t.key) || (!patch.is_empty() && !component.is_valid_canonical_patch(patch)) || read_rig(patch).is_none() {
+        return .None
+    }
+    t.patch.push_bytes(patch)
+    .Some(move t)
+}
+
+pub fn bench_at(p: Pos) -> Option<Bench> needs { marrow.Save } {
+    if !p.sane() { return .None }
+    let key = table_key(p)
+    let data: Vec<u8> = []
+    let n = marrow.Save.load_blob(key,mut data.view_of_mut())
+    if n == -1i64 { return .Some(empty_bench(p,0u64)) }
+    if n < 44i64 || n.to_u64() > MAX_STACK_BYTES+44u64 { return .None }
+    data = Vec.filled<u8>(n.to_u64(),0u8)
+    if marrow.Save.load_blob(key,mut data.view_of_mut()) != n { return .None }
+    decode_bench(p,data.view_of())
+}
+
+pub fn store(t: Bench) -> bool needs { marrow.Save } {
+    let .Some(raw) = encode_bench(t) else { return false }
+    marrow.Save.save_blob(table_key(t.p),raw.view_of())
+}
+
+pub fn in_range(pid: u32, p: Pos) -> bool needs { marrow.WorldRead } {
+    if !can_act(pid,p.dim) || !p.allowed(pid) { return false }
+    let .Some(m) = marrow.WorldRead.block_meta(p.state()) else { return false }
+    if m.block_hash != prim.id_hash_full(TABLE) { return false }
+    let .Some((feet,_,_)) = marrow.WorldRead.player_pose(pid) else { return false }
+    let c = p.center()
+    let dx = c.x - feet.x
+    let dy = c.y - feet.y
+    let dz = c.z - feet.z
+    dx*dx + dy*dy + dz*dz <= 36.0f64
+}
+
+pub fn card_id(hash: u64) -> u8 {
+    for id in 1u8..24u8 { if module_item(id) == hash { return id } }
+    BLANK
+}
+
+/// Check the record again at the inventory boundary. Even two edits
+/// delivered in the same server frame cannot redeem a stale snapshot.
+pub fn Bench.current(t: Bench) -> bool needs { marrow.Save } {
+    let .Some(live) = bench_at(t.p) else { return false }
+    t.revision == live.revision && t.key == live.key && std.bytes.eq(t.patch.view_of(),live.patch.view_of())
+}
+
+/// Debit a concrete player stack first, then commit the changed table.
+/// Failed installs, duplicate tiers, named cards and stale slots stay put.
+pub fn Bench.insert(t: Bench, pid: u32, slot: u16, h: marrow.StackHandle) -> bool
+    needs { marrow.Core, marrow.Save, marrow.WorldWrite, marrow.WorldRead } {
+    if (slot > 35u16 && slot != 41u16) || h.aux_val >= marrow.META_ID_INVALID.to_u64()
+        || h.amount < 1i64 || h.amount > 99i64 { return false }
+    let key = h.key.bits
+    let meta = h.aux_val.to_u32()
+    let next = empty_bench(t.p,t.revision+1u64)
+    if t.key == 0u64 {
+        if !gadget(key) || h.amount != 1i64 { return false }
+        let .Some(raw) = snapshot(meta) else { return false }
+        if read_rig(raw.view_of()).is_none() { return false }
+        next.key = key
+        next.patch = move raw
+    } else {
+        if meta != 0u32 { return false }
+        let .Some(r) = read_rig(t.patch.view_of()) else { return false }
+        if !r.install(card_id(key)) { return false }
+        let .Some(updated) = with_rig(t.patch.view_of(),r) else { return false }
+        next.key = t.key
+        next.patch = move updated
+    }
+    if !t.current() || !change(pid,slot,key,meta,-1i64) { return false }
+    if store(next) { let _ = marrow.WorldWrite.player_save(pid); return true }
+    if !change(pid,slot,key,meta,1i64) && !marrow.WorldWrite.player_give(pid,key,meta,1u32) {
+        marrow.Core.log(.Error,"Failed to return a refused table input")
+    }
+    false
+}
+
+/// Clear the persisted slot before crediting its contents. A card is
+/// returned only if there is space for it. Never mint an overflow copy.
+pub fn Bench.take(t: Bench, pid: u32, slot: u16, id: u8) -> bool
+    needs { marrow.Core, marrow.Save, marrow.WorldWrite } {
+    if t.key == 0u64 || (slot != 41u16 && slot != marrow.STORAGE_SLOT_ANY) { return false }
+    let next = empty_bench(t.p,t.revision+1u64)
+    let key = t.key
+    let meta = 0u32
+    if id == BLANK {
+        let .Some(m) = materialize(t.patch.view_of()) else { return false }
+        meta = m
+    } else {
+        let .Some(r) = read_rig(t.patch.view_of()) else { return false }
+        if !r.uninstall(id) { return false }
+        let .Some(updated) = with_rig(t.patch.view_of(),r) else { return false }
+        next.key = t.key
+        next.patch = move updated
+        key = module_item(id)
+    }
+    if marrow.WorldWrite.player_inventory_transfer(pid,slot,key,meta,1i64,0u16,true).moved != 1i64 { return false }
+    if !t.current() || !store(next) { return false }
+    if change(pid,slot,key,meta,1i64) {
+        let _ = marrow.WorldWrite.player_save(pid)
+        return true
+    }
+    if !store(t) { marrow.Core.log(.Error,"Failed to restore a refused table output") }
+    false
+}
+
+pub fn spill(p: Pos) needs { marrow.Core, marrow.Save, marrow.WorldWrite } {
+    let .Some(t) = bench_at(p) else { return }
+    if t.key == 0u64 { return }
+    let .Some(meta) = materialize(t.patch.view_of()) else { return }
+    if !store(empty_bench(p,t.revision+1u64)) { return }
+    let vel = marrow.Vec3d { x: 0.0f64, y: 0.1f64, z: 0.0f64 }
+    if !marrow.WorldWrite.drop_item_ex(p.dim,p.center(),vel,device(t.key,meta),-1i32) && !store(t) {
+        marrow.Core.log(.Error,"Failed to restore undelivered table contents")
+    }
+}

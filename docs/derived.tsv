@@ -1,0 +1,2 @@
+filename	source_sha256	derived_sha256	edit
+assets/mininggadgets/models/block/modificationtable.json	cc8ded53e13282dcc07d6dc1286fbde16ae4206343a323f8c969e1cffcc64014	153f91f2f1013090270f6b78ea2ff97c36012bdffd99b973bad06aafa0d073a3	Omit five fully buried #missing faces (element 1 up and down, elements 3, 4 and 5 down; zero-based).

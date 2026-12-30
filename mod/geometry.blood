@@ -1,0 +1,78 @@
+namespace mininggadgets
+
+@derive(Copy, Eq)
+pub struct Pos {
+    pub dim: i32
+    pub x: i32
+    pub y: i32
+    pub z: i32
+}
+
+pub fn pos(dim: i32, x: i32, y: i32, z: i32) -> Pos {
+    Pos { dim, x, y, z }
+}
+
+pub fn Pos.sane(p: Pos) -> bool {
+    p.x > -30000000i32 && p.x < 30000000i32 && p.z > -30000000i32 && p.z < 30000000i32
+        && p.y >= -2048i32 && p.y <= 2047i32
+}
+
+pub fn Pos.side(p: Pos, face: u8) -> Pos {
+    match face {
+        0u8 => pos(p.dim,p.x,p.y-1i32,p.z),
+        1u8 => pos(p.dim,p.x,p.y+1i32,p.z),
+        2u8 => pos(p.dim,p.x,p.y,p.z-1i32),
+        3u8 => pos(p.dim,p.x,p.y,p.z+1i32),
+        4u8 => pos(p.dim,p.x-1i32,p.y,p.z),
+        5u8 => pos(p.dim,p.x+1i32,p.y,p.z),
+        _ => p,
+    }
+}
+
+/// Heights and directions are measured in world blocks, never screen pixels.
+pub fn Pos.offset(p: Pos, face: u8, column: i32, row: i32) -> Pos {
+    if face < 2u8 { return pos(p.dim,p.x+column,p.y,p.z+row) }
+    if face < 4u8 { return pos(p.dim,p.x+column,p.y+row,p.z) }
+    pos(p.dim,p.x,p.y+row,p.z+column)
+}
+
+pub fn floor_cell(n: f64) -> i32 {
+    std.f64.floor(n).to_i32()
+}
+
+/// A hardness of exactly zero still takes one use tick. Avoid narrowing a
+/// huge mod-provided hardness into a zero or negative duration.
+pub fn mining_ticks(hardness: f32, efficiency: u8, size: u8) -> u32 {
+    if !std.f32.is_finite(hardness) || hardness < 0.0f32 || efficiency > 5u8 || size > 7u8 || size % 2u8 != 1u8 { return 0u32 }
+    let level = efficiency.to_f64()
+    let speed = if efficiency == 0u8 { 8.0f64 } else { 9.0f64 + level*level }
+    let ticks = hardness.to_f64() * 30.0f64 * size.to_f64() / speed
+    if ticks >= 72000.0f64 { return 0u32 }
+    ticks.to_u32() + 1u32
+}
+
+/// The first entry is always the beam impact. The remaining positions are
+/// visited in rings, so a near-empty battery spends FE near the crosshair.
+pub fn area(center: Pos, face: u8, size: u8, shift: i32) -> Vec<Pos> {
+    if !center.sane() || face > 5u8 || size > 7u8 || size % 2u8 == 0u8 { return [] }
+    let result = Vec.with_capacity<Pos>(size.to_u64()*size.to_u64())
+    let radius = size.to_i32()/2i32
+    let offset = if face < 2u8 { 0i32 } else { std.num.clamp(shift,-radius,radius) }
+    result.push(center)
+    for ring in 0i32..radius+1i32 {
+        for dy in -ring..ring+1i32 {
+            for dx in -ring..ring+1i32 {
+                if dx > -ring && dx < ring && dy > -ring && dy < ring { continue }
+                let next = center.offset(face,dx,dy+offset)
+                if next != center { result.push(next) }
+            }
+        }
+    }
+    result
+}
+
+pub fn lift(size: u8, mode: u8, y: i32, feet: i32) -> i32 {
+    if size <= 3u8 || mode == 1u8 { return 0i32 }
+    if mode == 2u8 || y <= feet+1i32 { return size.to_i32()/2i32 - 1i32 }
+    0i32
+}

@@ -1,0 +1,167 @@
+namespace mininggadgets
+
+// These are menu intents only. There is deliberately no packet for a hit,
+// a player id, an item stack, an FE amount or an arbitrary block position.
+pub const COMMAND_CHANNEL: str = "mininggadgets:edit"
+pub const RESPONSE_CHANNEL: str = "mininggadgets:view"
+pub const MENU_ID: u16 = 0x4D47u16
+pub const BENCH_PAGE: u8 = 1u8
+pub const CONFIG_PAGE: u8 = 2u8
+pub const VISUAL_PAGE: u8 = 3u8
+pub const FILTER_PAGE: u8 = 4u8
+
+pub const PICK: u8 = 1u8
+pub const HALF: u8 = 2u8
+pub const QUICK: u8 = 3u8
+pub const GADGET_SLOT: u8 = 4u8
+pub const QUICK_TAKE: u8 = 5u8
+pub const INSTALL: u8 = 6u8
+pub const REMOVE: u8 = 7u8
+pub const OPEN_PAGE: u8 = 8u8
+pub const TOGGLE: u8 = 9u8
+pub const SET_SIZE: u8 = 10u8
+pub const SET_MODE: u8 = 11u8
+pub const SET_REACH: u8 = 12u8
+pub const SET_PRECISION: u8 = 13u8
+pub const SET_VOLUME: u8 = 14u8
+pub const SET_DELAY: u8 = 15u8
+pub const SET_LIST: u8 = 16u8
+pub const SET_STYLE: u8 = 17u8
+pub const SET_COLOR: u8 = 18u8
+pub const GHOST: u8 = 19u8
+
+@derive(Copy, Eq)
+pub struct Edit {
+    pub page: u8
+    pub op: u8
+    pub index: u8
+    pub value: u8
+    pub generation: u32
+    pub seq: u32
+    pub revision: u64
+}
+
+@derive(Eq)
+pub struct View {
+    pub page: u8
+    pub slot: u8
+    pub generation: u32
+    pub seq: u32
+    pub revision: u64
+    pub key: u64
+    pub rig: Rig
+    pub carried: u64
+    pub count: u8
+}
+
+pub fn empty_view() -> View {
+    View { page: 0u8, slot: 255u8, generation: 0u32, seq: 0u32, revision: 0u64,
+        key: 0u64, rig: bare(), carried: 0u64, count: 0u8 }
+}
+
+pub fn View.edit(v: View, op: u8, index: u8, value: u8) -> Edit {
+    Edit { page: v.page, op, index, value, generation: v.generation, seq: v.seq, revision: v.revision }
+}
+
+pub fn encode_edit(e: Edit) -> [u8;24] {
+    let raw = [0u8;24]
+    raw[0u64] = 1u8
+    raw[1u64] = e.page
+    raw[2u64] = e.op
+    raw[3u64] = e.index
+    raw[4u64] = e.value
+    wire.put_u32_le(mut raw,8u64,e.generation)
+    wire.put_u32_le(mut raw,12u64,e.seq)
+    wire.put_u64_le(mut raw,16u64,e.revision)
+    raw
+}
+
+pub fn decode_edit(raw: [u8]) -> Option<Edit> {
+    if raw.len() != 24u64 || raw[0u64] != 1u8 || raw[1u64] < BENCH_PAGE || raw[1u64] > FILTER_PAGE
+        || raw[2u64] < PICK || raw[2u64] > GHOST || raw[5u64] != 0u8 || raw[6u64] != 0u8 || raw[7u64] != 0u8 {
+        return .None
+    }
+    let generation = wire.get_u32_le(raw,8u64)
+    if generation == 0u32 { return .None }
+    .Some(Edit { page: raw[1u64], op: raw[2u64], index: raw[3u64], value: raw[4u64], generation,
+        seq: wire.get_u32_le(raw,12u64), revision: wire.get_u64_le(raw,16u64) })
+}
+
+pub fn encode_view(v: View) -> Vec<u8> {
+    let out = Vec.filled<u8>(44u64,0u8)
+    out[0u64] = 1u8
+    out[1u64] = v.page
+    out[2u64] = v.slot
+    out[3u64] = v.count
+    wire.put_u32_le(mut out.view_of_mut(),4u64,v.generation)
+    wire.put_u32_le(mut out.view_of_mut(),8u64,v.seq)
+    wire.put_u64_le(mut out.view_of_mut(),12u64,v.revision)
+    wire.put_u64_le(mut out.view_of_mut(),20u64,v.key)
+    wire.put_i64_le(mut out.view_of_mut(),28u64,v.rig.energy)
+    wire.put_u64_le(mut out.view_of_mut(),36u64,v.carried)
+    let data = encode_settings(v.rig)
+    out.push_bytes(data.view_of())
+    out
+}
+
+pub fn decode_view(b: [u8]) -> Option<View> {
+    if (b.len() != 44u64+HEADER && b.len() != 44u64+FULL) || b[0u64] != 1u8
+        || b[1u64] < BENCH_PAGE || b[1u64] > FILTER_PAGE || b[3u64] > 99u8 { return .None }
+    let .Some(r) = decode_settings(b[44u64..b.len()]) else { return .None }
+    r.energy = wire.get_i64_le(b,28u64)
+    let key = wire.get_u64_le(b,20u64)
+    let generation = wire.get_u32_le(b,4u64)
+    if generation == 0u32 || !r.valid() || (!gadget(key) && (b[1u64] != BENCH_PAGE || key != 0u64)) { return .None }
+    .Some(View { page: b[1u64], slot: b[2u64], generation, seq: wire.get_u32_le(b,8u64),
+        revision: wire.get_u64_le(b,12u64), key, rig: r, carried: wire.get_u64_le(b,36u64), count: b[3u64] })
+}
+
+pub fn Rig.configure(mut r: Rig, e: Edit) -> bool {
+    if e.page == VISUAL_PAGE {
+        if e.op == SET_STYLE { r.fade = !r.fade; return true }
+        if e.op != SET_COLOR || e.index >= 6u8 { return false }
+        r.colors[e.index.to_u64()] = e.value
+        return true
+    }
+    if e.page != CONFIG_PAGE { return false }
+    match e.op {
+        9u8 => return r.toggle(e.index),
+        10u8 => {
+            if r.module(SIZE) == BLANK { return false }
+            r.size = if r.size < r.max_size() { r.size+2u8 } else { 1u8 }
+        },
+        11u8 => {
+            if r.module(SIZE) == BLANK { return false }
+            r.mode = (r.mode+1u8) % 3u8
+        },
+        12u8 => {
+            if e.value == 0u8 || e.value > r.max_reach() { return false }
+            r.reach = e.value
+        },
+        13u8 => { r.precision = !r.precision },
+        14u8 => {
+            if e.value > 100u8 { return false }
+            r.volume = e.value
+        },
+        15u8 => {
+            if r.module(FREEZE) == BLANK || e.value > 10u8 { return false }
+            r.delay = e.value
+        },
+        16u8 => {
+            if r.module(VOID) == BLANK { return false }
+            r.whitelist = !r.whitelist
+        },
+        _ => return false,
+    }
+    true
+}
+
+pub fn Rig.copy_filter(mut r: Rig, key: u64) -> bool {
+    if key == 0u64 || r.module(VOID) == BLANK { return false }
+    let slot = 27u64
+    for i in 0u64..27u64 {
+        if r.filter[i] == key { return false }
+        if slot == 27u64 && r.filter[i] == 0u64 { slot = i }
+    }
+    r.set_filter(slot,key)
+}

@@ -1,0 +1,50 @@
+namespace mininggadgets
+
+// Independent rectangular scan without any center-first ordering.
+// This benchmark measures allocation and enumeration only. It performs
+// no block reads, ray casts, permission checks or loot processing.
+priv fn reference(p: Pos) -> Vec<Pos> {
+    let result = Vec.with_capacity<Pos>(49u64)
+    for y in p.y-1i32..p.y+6i32 {
+        for x in p.x-3i32..p.x+4i32 {
+            result.push(pos(p.dim,x,y,p.z))
+        }
+    }
+    result
+}
+
+priv fn checksum(points: Vec<Pos>) -> u64 {
+    let sum = 0u64
+    for q in points { sum += (q.x*q.y+q.z).to_u64() }
+    sum
+}
+
+pub fn bench_7x7_rectangular(mut b: std.perf.Bencher) -> u64 {
+    let sum = 0u64
+    while b.step() {
+        let p = pos(0i32,std.i32.black_box(5i32),65i32,7i32)
+        sum += checksum(reference(p))
+    }
+    sum
+}
+
+pub fn bench_7x7_center_first(mut b: std.perf.Bencher) -> u64 {
+    let sum = 0u64
+    while b.step() {
+        let p = pos(0i32,std.i32.black_box(5i32),65i32,7i32)
+        sum += checksum(area(p,2u8,7u8,2i32))
+    }
+    sum
+}
+
+test "Both measurements enumerate the same 49 blocks" {
+    let p = pos(0i32,5i32,65i32,7i32)
+    let a = area(p,2u8,7u8,2i32)
+    let b = reference(p)
+    assert a.len() == 49u64 && b.len() == 49u64 && checksum(a) == checksum(b)
+    for q in b {
+        let n = 0u32
+        for r in a { if q == r { n += 1u32 } }
+        assert n == 1u32
+    }
+}

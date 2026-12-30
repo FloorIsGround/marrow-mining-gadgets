@@ -1,0 +1,22 @@
+namespace mgfixture
+
+pub fn on_block_place() needs { marrow.Core } {
+    let e = marrow.Core.event_context()
+    if e.block_hash == prim.id_hash_full("mininggadgets:minerslight") {
+        marrow.Core.log(.Info,"MG_UNSAFE")
+        marrow.Core.cancel_event()
+    }
+}
+
+pub fn on_block_break() needs { marrow.Core } {
+    let e = marrow.Core.event_context()
+    if (e.flags & marrow.EV_FLAG_QUEUED) == 0u32 { return }
+    if e.block_hash == prim.id_hash_full("minecraft:diamond_ore") && e.x == 0i32 && e.y == 65i32 {
+        marrow.Core.log(.Info,"MG_REFUSE_CENTER")
+        marrow.Core.cancel_event()
+    }
+    if e.x == 1i32 && e.y == 65i32 {
+        marrow.Core.log(.Info,"MG_REFUSE_SIDE")
+        marrow.Core.cancel_event()
+    }
+}

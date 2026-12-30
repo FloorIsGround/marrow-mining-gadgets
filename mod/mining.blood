@@ -1,0 +1,238 @@
+namespace mininggadgets
+
+@derive(Copy, Eq)
+pub struct Tile {
+    pub p: Pos
+    pub state: u32
+    pub queued: bool
+    pub done: bool
+}
+
+/// A pulse belongs to one authenticated main-hand use. It never owns an
+/// item and it never fires from a timer, network packet or client request.
+pub struct Pulse {
+    pub pid: u32
+    pub slot: u16
+    pub key: u64
+    pub meta: u32
+    pub rig: Rig
+    pub dim: i32
+    pub hit: Pos
+    pub face: u8
+    pub last_frost: i64
+    pub last: u64
+    pub progress: u32
+    pub duration: u32
+    pub tiles: Vec<Tile>
+    pub locked: bool
+    pub pending: bool
+    pub reserved: i64
+    pub loot: Option<u64>
+    pub emitting: bool
+    pub last_chunk: (i32,i32)
+}
+
+pub fn pulse(pid: u32, slot: u16, key: u64, meta: u32, r: Rig, dim: i32, now: u64) -> Pulse {
+    Pulse {
+        pid, slot, key, meta, rig: r.clone(), dim, hit: pos(dim,0i32,0i32,0i32), face: 255u8,
+        last_frost: -1i64, last: now, progress: 0u32, duration: 0u32, tiles: [], locked: false,
+        pending: false, reserved: 0i64, loot: .None, emitting: false, last_chunk: (0i32,0i32),
+    }
+}
+
+pub fn Pulse.clear_focus(mut u: Pulse) {
+    u.face = 255u8
+    u.progress = 0u32
+    u.duration = 0u32
+    u.tiles.clear()
+    u.loot = .None
+}
+
+pub fn Pulse.infinite(u: Pulse) -> bool { u.rig.module(BATTERY) == CREATIVE_CELL }
+
+pub fn Pulse.funded(u: Pulse, amount: i64) -> bool {
+    amount >= 0i64 && (u.infinite() || u.rig.energy >= amount)
+}
+
+pub fn Pulse.set_energy(mut u: Pulse, value: i64) -> bool
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if value < 0i64 || value > u.rig.capacity() { return false }
+    if u.infinite() || value == u.rig.energy { return true }
+    let .Some(raw) = snapshot(u.meta) else { return false }
+    let .Some(check) = read_rig(raw.view_of()) else { return false }
+    if check != u.rig { return false }
+    let changed = u.rig
+    changed.energy = value
+    let .Some(out) = with_rig(raw.view_of(),changed) else { return false }
+    let .Some(next) = materialize(out.view_of()) else { return false }
+    if !replace_device(u.pid,u.slot,u.key,u.meta,next) { return false }
+    u.meta = next
+    u.rig = changed
+    true
+}
+
+pub fn Pulse.build(mut u: Pulse, aim: Aim) -> bool needs { marrow.WorldRead } {
+    u.clear_focus()
+    let center = hit_pos(aim.hit)
+    let face = aim.hit.face
+    let offset = lift(u.rig.size,u.rig.mode,center.y,aim.foot)
+    let positions = area(center,face,u.rig.size,offset)
+    let total = 0.0f64
+    for p in positions {
+        if p.loaded() {
+            let state = p.state()
+            if eligible(u.pid,u.slot,p,state) {
+                if marrow.WorldRead.block_properties(state) is .Some(b) {
+                    if b.destroy_time >= 0.0f32 && std.f32.is_finite(b.destroy_time) {
+                        total += b.destroy_time.to_f64()
+                        u.tiles.push(Tile { p, state, queued: false, done: false })
+                    }
+                }
+            }
+        }
+        // A vetoed, missing or changed center must never drill a halo.
+        if p == center && (u.tiles.is_empty() || u.tiles[0u64].state != aim.hit.block_id) { return false }
+    }
+    if u.tiles.is_empty() { return false }
+    u.hit = center
+    u.face = face
+    u.duration = mining_ticks((total/u.tiles.len().to_f64()).to_f32(),u.rig.level(SPEED),u.rig.size)
+    u.duration > 0u32
+}
+
+pub fn Pulse.current(u: Pulse) -> bool needs { marrow.WorldRead } {
+    can_act(u.pid,u.dim) && marrow.WorldRead.player_selected_slot(u.pid.to_u64()) == u.slot.to_u32()
+        && same_device(u.pid,u.slot,u.key,u.meta) && marrow.WorldRead.player_open_menu(u.pid).is_none()
+}
+
+pub fn Pulse.still_held(u: Pulse) -> bool needs { marrow.WorldRead } {
+    let state = marrow.WorldRead.player_use_state(u.pid)
+    state.is_using && state.item_hash == u.key && state.hand == marrow.HAND_MAIN
+        && u.current()
+}
+
+pub fn Pulse.try_light(mut u: Pulse, observers: str) -> bool
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if u.rig.level(LIGHT) == 0u8 || !u.funded(100i64) || u.face >= 6u8 { return false }
+    let p = u.hit.side(u.face)
+    if !dark_air(u.pid,p) || !side_effect_allowed(observers) { return false }
+    let .Some(next) = marrow.WorldRead.block_state_id(LAMP) else { return false }
+    let before = u.rig.energy
+    let old = p.state()
+    if !u.infinite() && !u.set_energy(before - 100i64) { return false }
+    if place_effect(u.pid,u.key,p,old,next) { return true }
+    let _ = u.set_energy(before)
+    false
+}
+
+/// Reserve a single debit before the vanilla queue captures its tool.
+/// The queue rechecks each position and emits a committed callback only
+/// after removal. Reconcile denials without replaying a failed break.
+pub fn Pulse.enqueue(mut u: Pulse) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let fee = u.rig.cost()
+    let count = u.tiles.len()
+    if count == 0u64 || !u.still_held() { return }
+    let ready = 0i64
+    for i in 0u64..count {
+        let t = u.tiles[i]
+        if !u.funded((ready+1i64)*fee) { break }
+        let ok = t.p.loaded() && t.p.state() == t.state && eligible(u.pid,u.slot,t.p,t.state)
+        if !ok && i == 0u64 { u.clear_focus(); return }
+        if ok { ready += 1i64; u.tiles[i].queued = true }
+    }
+    if ready == 0i64 { u.clear_focus(); return }
+    let reserve = if u.infinite() { 0i64 } else { fee*ready }
+    if !u.set_energy(u.rig.energy - reserve) { u.clear_focus(); return }
+    u.reserved = reserve
+    u.pending = true
+    for i in 0u64..count {
+        if !u.tiles[i].queued { continue }
+        let p = u.tiles[i].p
+        let queued = marrow.WorldWrite.player_break_block_later(u.pid,p.dim,p.x,p.y,p.z)
+        u.tiles[i].queued = queued
+        if !queued && i == 0u64 {
+            for j in 1u64..count { u.tiles[j].queued = false }
+            break
+        }
+    }
+}
+
+priv fn seen_source(candidates: Vec<Pos>, p: Pos) -> bool {
+    for other in candidates { if other == p { return true } }
+    false
+}
+
+/// Freeze Delay controls particle frequency, never the server's fluid
+/// conversion. Gate the burst by simulated world time, not client frames.
+pub fn frost_due(now: i64, last: i64, delay: u8) -> bool {
+    now >= 0i64 && (last < 0i64 || now < last || now-last >= delay.to_i64())
+}
+
+pub fn Pulse.freeze_sources(mut u: Pulse, observers: str) -> u32
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if u.rig.level(FREEZE) == 0u8 || !u.funded(100i64) || !side_effect_allowed(observers) { return 0u32 }
+    let candidates: Vec<Pos> = []
+    for tile in u.tiles {
+        if !tile.done || !tile.p.loaded() { continue }
+        for side in 0u8..6u8 {
+            let p = tile.p.side(side)
+            if !p.loaded() || p.state() == 0u32 { continue }
+            if freeze_target(u.pid,p).is_none() { continue }
+            if !seen_source(candidates,p) && u.funded(100i64 * (candidates.len().to_i64() + 1i64)) { candidates.push(p) }
+        }
+    }
+    if candidates.is_empty() { return 0u32 }
+    let before = u.rig.energy
+    if !u.infinite() && !u.set_energy(before - 100i64*candidates.len().to_i64()) { return 0u32 }
+    let placed = 0u32
+    let tick = if marrow.WorldRead.world_info(u.dim) is .Some(w) { w.game_time } else { -1i64 }
+    let burst = frost_due(tick,u.last_frost,u.rig.delay)
+    for p in candidates {
+        let .Some((state,next)) = freeze_target(u.pid,p) else { continue }
+        if !place_effect(u.pid,u.key,p,state,next) { continue }
+        placed += 1u32
+        if burst && placed <= 12u32 {
+            let spread = marrow.Vec3d { x: 0.4f64, y: 0.4f64, z: 0.4f64 }
+            let _ = marrow.WorldWrite.spawn_particle(p.dim,prim.id_hash_full("minecraft:snowflake"),p.center(),
+                spread,0.025f32,6u32,0u64,0u32)
+            u.last_frost = tick
+        }
+    }
+    if !u.infinite() && placed.to_u64() != candidates.len() {
+        let _ = u.set_energy(before - 100i64*placed.to_i64())
+    }
+    placed
+}
+
+pub fn Pulse.reconcile(mut u: Pulse, policy: Rules, effects: bool)
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    if !u.pending { return }
+    u.pending = false
+    u.loot = .None
+    let broken = 0i64
+    for t in u.tiles { if t.done { broken += 1i64 } }
+    if broken > 0i64 { u.remnants() }
+    let refund = if u.infinite() { 0i64 } else { u.reserved - broken*u.rig.cost() }
+    u.reserved = 0i64
+    if refund > 0i64 && !u.set_energy(u.rig.energy + refund) {
+        marrow.Core.log(.Warn,"Cancelled break refund could not match the original gadget")
+    }
+    let running = if marrow.WorldRead.server_tick_state() is .Some(clock) { clock.runs_normally } else { false }
+    let frozen = if effects && running && broken > 0i64 && u.current() {
+        u.freeze_sources(policy.observers)
+    } else { 0u32 }
+    if policy.diagnostics {
+        marrow.Core.log(.Info,"Mining Gadgets committed=${broken} frozen=${frozen} energy=${u.rig.energy} refund=${refund}")
+    }
+    u.clear_focus()
+    if broken > 0i64 && u.rig.precision { u.locked = true }
+}
+
+pub fn Pulse.awaiting_repeat(u: Pulse, now: u64) -> bool needs { marrow.WorldRead } {
+    u.locked && now >= u.last && now-u.last <= 10u64
+        && u.current()
+}
+
+pub fn Pulse.guards(u: Pulse, e: marrow.EventContext, now: u64) -> bool needs { marrow.WorldRead } {
+    u.pid == e.player_id && u.key == e.item_hash && u.dim == e.dim && u.awaiting_repeat(now)
+}

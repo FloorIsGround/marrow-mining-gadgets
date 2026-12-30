@@ -1,0 +1,186 @@
+namespace mininggadgets
+
+pub struct Rules {
+    pub observers: str
+    pub diagnostics: bool
+}
+
+pub struct Server {
+    pub uses: Vec<Pulse>
+    pub sessions: Vec<Session>
+    pub policy: Rules
+}
+
+pub fn new_server() -> Server {
+    Server { uses: [], sessions: [], policy: Rules { observers: "", diagnostics: false } }
+}
+
+pub fn Server.index(db: Server, pid: u32) -> Option<u64> {
+    for i in 0u64..db.uses.len() { if db.uses[i].pid == pid { return .Some(i) } }
+    .None
+}
+
+pub fn on_init() needs { marrow.Core } {
+    marrow.Core.log(.Info,"Mining Gadgets 0.1.0 initialized")
+}
+
+pub fn on_world_load() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = marrow.state_claim_server<Server>(new_server) else { return }
+    lease.value = new_server()
+    lease.value.policy.observers = marrow.Save.cfg_get("trustedObservers","")
+    lease.value.policy.diagnostics = marrow.Save.cfg_get("diagnostics","false") == "true"
+    if lease.value.policy.diagnostics {
+        let allowed = side_effect_allowed(lease.value.policy.observers)
+        marrow.Core.log(.Info,"Mining Gadgets placement checks light=${allowed} freeze=${allowed}")
+    }
+    marrow.state_release(move lease)
+}
+
+pub fn on_block_break_committed(e: marrow.BlockBreakCommittedEvent) needs { marrow.Core, marrow.WorldWrite, marrow.Save } {
+    if e.block_hash == prim.id_hash_full(TABLE) { spill(pos(e.dim,e.x,e.y,e.z)) }
+    record_break(e)
+}
+
+pub fn Server.stop(mut db: Server, i: u64) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    db.uses[i].reconcile(db.policy,false)
+    db.uses[i].quiet()
+    let last = db.uses.len() - 1u64
+    db.uses.swap(i,last)
+    db.uses.truncate(last)
+}
+
+pub fn Server.cancel(mut db: Server, pid: u32) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    if db.index(pid) is .Some(i) { db.stop(i) }
+}
+
+pub fn Pulse.advance(mut u: Pulse, e: marrow.EventContext, policy: Rules)
+    needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    if !u.still_held() || e.meta_id != u.meta || e.item_hash != u.key || e.dim != u.dim { return }
+    let .Some(clock) = marrow.WorldRead.server_tick_state() else { return }
+    if !clock.runs_normally { return }
+    let now = marrow.Core.tick()
+    if u.last == now { return }
+    u.reconcile(policy,true)
+    u.last = now
+    if u.locked || !u.funded(u.rig.threshold()) { u.quiet(); return }
+    let .Some(aim) = trace(u.pid,u.dim,u.rig.reach) else { u.quiet(); u.clear_focus(); return }
+    if u.face != aim.hit.face || u.hit != hit_pos(aim.hit) || u.tiles.is_empty()
+        || u.tiles[0u64].state != aim.hit.block_id || u.duration == 0u32 {
+        if !u.build(aim) { u.quiet(); u.clear_focus(); return }
+        if u.try_light(policy.observers) {
+            if policy.diagnostics { marrow.Core.log(.Info,"Mining Gadgets placed light energy=${u.rig.energy}") }
+            u.clear_focus()
+            return
+        }
+    }
+    u.emit(aim,policy.diagnostics)
+    u.progress += 1u32
+    if u.progress >= u.duration { u.enqueue() }
+}
+
+pub fn Server.use_event(mut db: Server, e: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let pid = e.player_id
+    if (e.flags & (marrow.EV_FLAG_ITEM_FINISH_USE | marrow.EV_FLAG_ITEM_RELEASE_USE)) != 0u32 {
+        db.cancel(pid)
+        return
+    }
+    if (e.flags & marrow.EV_FLAG_ITEM_USE_TICK) != 0u32 {
+        if db.index(pid) is .Some(i) { db.uses[i].advance(e,db.policy) }
+        return
+    }
+    if !marrow.event_is_plain_item_use(e) || e.hand != marrow.HAND_MAIN { return }
+    // Replacing the stack to debit FE can end vanilla's use without
+    // a release event. Its short repeat interval must not fire a second
+    // precision pulse. An actual release always drops this guard.
+    let previous = bare()
+    let guard = false
+    let frost = -1i64
+    if db.index(pid) is .Some(i) {
+        db.uses[i].reconcile(db.policy,true)
+        if db.uses[i].key == e.item_hash && db.uses[i].dim == e.dim && db.uses[i].current() {
+            frost = db.uses[i].last_frost
+        }
+        guard = db.uses[i].guards(e,marrow.Core.tick())
+        previous = db.uses[i].rig
+    }
+    db.cancel(pid)
+    marrow.Core.cancel_event()
+    if !can_act(pid,e.dim) || db.uses.len() >= 1024u64 { return }
+    let .Some(slot) = selected(pid,e.hand) else { return }
+    if !same_device(pid,slot,e.item_hash,e.meta_id) { return }
+    let .Some(bytes) = snapshot(e.meta_id) else { return }
+    let .Some(r) = read_rig(bytes.view_of()) else { return }
+    if (e.flags & 1u32) != 0u32 {
+        let a = marrow.WorldRead.player_pos(pid)
+        db.begin(pid,pos(e.dim,floor_cell(a.x),floor_cell(a.y),floor_cell(a.z)),CONFIG_PAGE,slot,e.item_hash,e.meta_id)
+        return
+    }
+    if db.menu(pid).is_some() || marrow.WorldRead.player_open_menu(pid).is_some() { return }
+    if r.module(BATTERY) != CREATIVE_CELL && r.energy < r.threshold() {
+        let _ = marrow.WorldWrite.send_player_message(pid,marrow.MSG_KIND_ACTIONBAR,"Not enough energy")
+        return
+    }
+    if !marrow.WorldWrite.player_start_using_item(pid,e.hand) { return }
+    let u = pulse(pid,slot,e.item_hash,e.meta_id,r,e.dim,marrow.Core.tick())
+    u.locked = guard && previous == r
+    u.last_frost = frost
+    db.uses.push(move u)
+}
+
+pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let e = marrow.Core.event_context()
+    if !gadget(e.item_hash) || e.player_id == 0u32 { return }
+    if (e.flags & marrow.EV_FLAG_ITEM_CRAFTED) != 0u32 {
+        // Data packs may give the output a name or other components.
+        // Initialize the FE display without discarding that stack patch.
+        let .Some(input) = snapshot(e.meta_id) else { return }
+        let .Some(r) = read_rig(input.view_of()) else { return }
+        let .Some(raw) = with_rig(input.view_of(),r) else { return }
+        if materialize(raw.view_of()) is .Some(m) { let _ = marrow.WorldWrite.item_crafted_set_meta(m) }
+        return
+    }
+    let .Some(lease) = marrow.state_claim_server<Server>(new_server) else { return }
+    lease.value.use_event(e)
+    marrow.state_release(move lease)
+}
+
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save, marrow.Net } {
+    let .Some(lease) = marrow.state_claim_server<Server>(new_server) else { return }
+    lease.value.sync()
+    let i = lease.value.uses.len()
+    while i > 0u64 {
+        i -= 1u64
+        lease.value.uses[i].reconcile(lease.value.policy,true)
+        if !lease.value.uses[i].still_held() && !lease.value.uses[i].awaiting_repeat(marrow.Core.tick()) {
+            // A use can outlive a mode change or a newly opened screen.
+            // Never stop another hand or an unrelated replacement item.
+            let uid = lease.value.uses[i].pid
+            let held = marrow.WorldRead.player_use_state(uid)
+            if held.is_using && held.hand == marrow.HAND_MAIN && held.item_hash == lease.value.uses[i].key
+                && marrow.WorldRead.player_selected_slot(uid.to_u64()) == lease.value.uses[i].slot.to_u32()
+                && same_device(uid,lease.value.uses[i].slot,held.item_hash,lease.value.uses[i].meta)
+                && (!can_act(uid,lease.value.uses[i].dim) || marrow.WorldRead.player_open_menu(uid).is_some()) {
+                let _ = marrow.WorldWrite.player_start_using_item(uid,marrow.USE_HAND_STOP)
+            }
+            lease.value.stop(i)
+        }
+    }
+    marrow.state_release(move lease)
+}
+
+priv fn disconnected(pid: u32) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let .Some(lease) = marrow.state_claim_server<Server>(new_server) else { return }
+    lease.value.cancel(pid)
+    if lease.value.menu(pid) is .Some(i) { lease.value.dismiss(i,true) }
+    marrow.state_release(move lease)
+}
+
+pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    disconnected(marrow.Core.event_context().player_id)
+}
+
+pub fn on_player_death(e: marrow.PlayerDeathEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    disconnected(e.player_id)
+}
+
+pub fn on_shutdown() needs { marrow.Core } { marrow.state_drop_server<Server>(); marrow.state_drop_client<Client>() }
