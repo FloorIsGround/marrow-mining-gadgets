@@ -1,6 +1,7 @@
 namespace mininggadgets
 
 pub struct Rules {
+    pub require_trusted_observers: bool
     pub observers: str
     pub diagnostics: bool
 }
@@ -12,7 +13,7 @@ pub struct Server {
 }
 
 pub fn new_server() -> Server {
-    Server { uses: [], sessions: [], policy: Rules { observers: "", diagnostics: false } }
+    Server { uses: [], sessions: [], policy: Rules { require_trusted_observers: false, observers: "", diagnostics: false } }
 }
 
 pub fn Server.index(db: Server, pid: u32) -> Option<u64> {
@@ -27,10 +28,11 @@ pub fn on_init() needs { marrow.Core } {
 pub fn on_world_load() needs { marrow.Core, marrow.Save } {
     let .Some(lease) = marrow.state_claim_server<Server>(new_server) else { return }
     lease.value = new_server()
+    lease.value.policy.require_trusted_observers = marrow.Save.cfg_get("requireTrustedObservers","false") == "true"
     lease.value.policy.observers = marrow.Save.cfg_get("trustedObservers","")
     lease.value.policy.diagnostics = marrow.Save.cfg_get("diagnostics","false") == "true"
     if lease.value.policy.diagnostics {
-        let allowed = side_effect_allowed(lease.value.policy.observers)
+        let allowed = side_effect_allowed(lease.value.policy.require_trusted_observers, lease.value.policy.observers)
         marrow.Core.log(.Info,"Mining Gadgets placement checks light=${allowed} freeze=${allowed}")
     }
     marrow.state_release(move lease)
@@ -82,7 +84,7 @@ pub fn Pulse.advance(mut u: Pulse, e: marrow.EventContext, policy: Rules)
             u.emit(aim,policy.diagnostics)
             return
         }
-        if u.try_light(policy.observers) {
+        if u.try_light(policy) {
             if policy.diagnostics { marrow.Core.log(.Info,"Mining Gadgets placed light energy=${u.rig.energy}") }
             u.clear_focus()
             u.emit(aim,policy.diagnostics)

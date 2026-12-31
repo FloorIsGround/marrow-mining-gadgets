@@ -59,26 +59,24 @@ External chargers should recognize the override only on the three IDs above and 
 
 ## Optional world changes
 
-Marrow 0.3.25 exposes break vetoes through the deferred player-break queue. Its nested `place_block_as` call can return success before another mod’s `BlockPlace` handler runs. A late cancellation cannot reliably undo that placement. The SDK exposes hook subscriptions without distinguishing an observer from a claims handler.
+Light Placer and Freezing check player permissions (`player_may_interact`), loaded chunks, target block state, and place blocks via `place_block_as`. By default, both upgrades work out of the box alongside companion mods (such as Charging Gadgets, Carry On, or Powah).
 
-Mining Gadgets therefore checks the enabled mod list before lighting or freezing. Both effects are suppressed if **any other enabled mod** subscribes to `BlockPlace` or `BlockBreak` and its ID is absent from the trust list. A `BlockBreakCommitted` observer alone does not trigger the restriction. Missing metadata also fails closed. Ordinary mining still goes through the break queue.
-
-The server reads `config/mininggadgets.bcfg` on world load. Its defaults are
+Because nested `place_block_as` calls can return success before another mod’s `BlockPlace` observer runs, server operators running a Marrow-based claims/protection mod that relies on late placement vetoes can opt into strict observer filtering in `config/mininggadgets.bcfg`:
 
 ```text
+requireTrustedObservers = false
 trustedObservers = ""
 diagnostics = false
 ```
 
-Leave the list empty in an unknown pack or a pack with protection rules. Only a server operator who has reviewed the exact builds of every listed mod and verified there are no claims or placement vetoes should opt in. IDs are exact and comma-separated. There are no wildcard or prefix matches. An update to a trusted mod under the same ID requires another review.
-
-The following line was exercised in a disposable no-claims world with only the companion station as an additional observer. It applies to that tested build.
+When `requireTrustedObservers = true`, both Light Placer and Freezing are suppressed if any other enabled mod subscribes to `BlockPlace` or `BlockBreak` and its ID is absent from `trustedObservers` (exact comma-separated mod IDs, no wildcards or prefixes). Ordinary mining always goes through the deferred player-break queue.
 
 ```text
+requireTrustedObservers = true
 trustedObservers = "charginggadgets"
 ```
 
-This setting affects only the observer guard. It leaves the player, game mode, build height, loaded chunk, target state, vanilla interaction and placement checks in place. There is no bypass for a vetoed break. If a protection system is invisible to Marrow’s hook list, the mod cannot detect it. Avoid enabling the two placement upgrades in such a world. The [test guide](verification.md) describes how to exercise both policies without changing a live configuration.
+This setting affects only the optional observer guard. It leaves the player, game mode, build height, loaded chunk, target state, vanilla interaction and placement checks in place. There is no bypass for a vetoed break.
 
 ## Safety and known differences
 

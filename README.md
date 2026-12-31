@@ -4,12 +4,12 @@ An unofficial Blood port of [Direwolf20’s Mining Gadgets](https://www.cursefor
 
 | Version | Mod ID | Source root | Sides | Tested toolchain |
 | --- | --- | --- | --- | --- |
-| 0.1.1 | `mininggadgets` | [mod](mod) | Client and server | [Marrow 0.3.26](https://github.com/MarrowMC/marrow/releases/tag/v0.3.26) and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) |
+| 0.1.2 | `mininggadgets` | [mod](mod) | Client and server | [Marrow 0.3.26](https://github.com/MarrowMC/marrow/releases/tag/v0.3.26) and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) |
 
 <!-- release-gallery -->
 ![A Mining Gadget MK3 fires its laser at obsidian in a deepslate mine.](docs/media/beam.png)
 
-[Download 0.1.1](https://github.com/FloorIsGround/marrow-mining-gadgets/releases/tag/v0.1.1) · Install on both client and server · [Release checks](release/README.md)
+[Download 0.1.2](https://github.com/FloorIsGround/marrow-mining-gadgets/releases/tag/v0.1.2) · Install on both client and server · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>
@@ -69,7 +69,7 @@ Keep the two files from `marrow pack` together. The fused image is specific to t
 
 ## Server operators
 
-Mining uses the server’s player-break queue, permissions and loot. **Light Placer and Freezing stop when another enabled mod observes block placement or breaking**, unless the server explicitly trusts every such observer. The default trust list is empty. Read the [compatibility and protection notes](docs/behavior.md#optional-world-changes) before changing it. Never trust an observer that might deny a placement.
+Mining uses the server’s player-break queue, permissions and loot. Light Placer and Freezing work out of the box alongside companion mods while preserving vanilla player permissions and chunk checks. Servers running a Marrow-based claims mod that cannot veto nested `place_block_as` calls can opt into strict observer filtering (`requireTrustedObservers = true` and `trustedObservers = "..."` in `config/mininggadgets.bcfg`). Read the [compatibility and protection notes](docs/behavior.md#optional-world-changes) for details.
 
 - [Costs, FE components, safety limits and differences](docs/behavior.md)
 - [Reproducible checks and live test results](docs/verification.md)

@@ -234,9 +234,9 @@ def prepare(args, name):
         cfg = directory / (name + ".bcfg")
         settings = "diagnostics = true\n"
         if name == "reviewed":
-            settings += f'trustedObservers = "{args.reviewed_observers}"\n'
+            settings += f'requireTrustedObservers = true\ntrustedObservers = "{args.reviewed_observers}"\n'
         if name == "deny":
-            settings += 'trustedObservers = "some-other-mod"\n'
+            settings += 'requireTrustedObservers = true\ntrustedObservers = "some-other-mod"\n'
         cfg.write_text(settings)
         flags.extend(["--mod-config", str(cfg) + "=mininggadgets.bcfg"])
     elif special or kind == "multiplayer":

@@ -2,11 +2,11 @@
   "layers": [
     {
       "kind": "code",
-      "file": "mininggadgets-0.1.1.marrow",
-      "blake3": "1cc82ba98c751186c73b83ed9ff5217c180a4753ce35ca8d29138286338a7678",
-      "size": 59005,
+      "file": "mininggadgets-0.1.2.marrow",
+      "blake3": "b03b1f4a7f16d48d2cd3e1d49e4ee8af5d16306c7d8bfef253eae54484e07246",
+      "size": 63566,
       "entries": 28,
-      "sha256": "0beaa039c0b023a78e8a62832118b6923b4eb0bb5e556333403fc3e173345d9a"
+      "sha256": "ebece113954256b0dd6c492962ba0567676f294a37ddd7d416626725d955b368"
     },
     {
       "kind": "assets",

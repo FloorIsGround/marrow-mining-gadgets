@@ -207,6 +207,11 @@ test "Placement exceptions are exact identifiers without wildcard or prefix trus
     assert !trusted_observer("observer, second","second")
     assert trusted_observer("observer,second","second")
     assert !trusted_observer("observer,","")
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    provide { marrow.SimHost(host) } {
+        assert side_effect_allowed(false,"")
+    }
 }
 
 test "The laser tracks the three barrel positions across handedness and FOV" {

@@ -1,18 +1,19 @@
 namespace mininggadgets
 
-/// In 0.3.25 nested BlockPlace callbacks observe an already accepted place.
-/// An administrator can identify *individual* non-protecting observers in
-/// a known pack. Unknown observers, including new ones after a reload,
-/// suppress optional world writes. This never grants block-break rights.
+/// Optional strict observer allowlist check. By default (`requireTrustedObservers = false`)
+/// Light Placer and Freezing work out of the box alongside companion mods while still
+/// enforcing vanilla player permissions, loaded chunks, and `place_block_as`.
+/// Server operators running a Marrow claims mod that cannot veto nested `place_block_as`
+/// can opt into `requireTrustedObservers = true` and list reviewed non-protecting mod IDs
+/// in `trustedObservers`. This never grants block-break rights.
 pub fn trusted_observer(observers: str, id: str) -> bool {
     if id.is_empty() || id.contains("*") || observers.len() > 2048u64 { return false }
     for value in observers.split(",") { if value == id { return true } }
     false
 }
 
-pub fn side_effect_allowed(observers: str) -> bool needs { marrow.Core } {
-    // A claims mod may protect only breaks. Even a lamp in air
-    // adjacent to such a target must wait for an explicit review.
+pub fn side_effect_allowed(require_trusted: bool, observers: str) -> bool needs { marrow.Core } {
+    if !require_trusted { return true }
     let interested = wire.HOOK_BLOCK_PLACE | wire.HOOK_BLOCK_BREAK
     let own_slot = marrow.Core.self_mod_slot()
     let count = marrow.Core.mod_count()

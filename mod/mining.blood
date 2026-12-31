@@ -234,11 +234,11 @@ pub fn Pulse.still_held(u: Pulse) -> bool needs { marrow.WorldRead } {
         && u.current()
 }
 
-pub fn Pulse.try_light(mut u: Pulse, observers: str) -> bool
+pub fn Pulse.try_light(mut u: Pulse, policy: Rules) -> bool
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     if u.rig.level(LIGHT) == 0u8 || !u.funded(100i64) || u.face >= 6u8 { return false }
     let p = u.hit.side(u.face)
-    if !dark_air(u.pid,p) || !side_effect_allowed(observers) { return false }
+    if !dark_air(u.pid,p) || !side_effect_allowed(policy.require_trusted_observers, policy.observers) { return false }
     let .Some(next) = marrow.WorldRead.block_state_id(LAMP) else { return false }
     let before = u.rig.energy
     let old = p.state()
@@ -291,9 +291,9 @@ pub fn frost_due(now: i64, last: i64, delay: u8) -> bool {
     now >= 0i64 && (last < 0i64 || now < last || now-last >= delay.to_i64())
 }
 
-pub fn Pulse.freeze_sources(mut u: Pulse, observers: str) -> u32
+pub fn Pulse.freeze_sources(mut u: Pulse, policy: Rules) -> u32
     needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
-    if u.rig.level(FREEZE) == 0u8 || !u.funded(100i64) || !side_effect_allowed(observers) { return 0u32 }
+    if u.rig.level(FREEZE) == 0u8 || !u.funded(100i64) || !side_effect_allowed(policy.require_trusted_observers, policy.observers) { return 0u32 }
     let candidates: Vec<Pos> = []
     for tile in u.tiles {
         if !tile.done || !tile.p.loaded() { continue }
@@ -348,7 +348,7 @@ pub fn Pulse.reconcile(mut u: Pulse, policy: Rules, effects: bool)
     }
     let running = if marrow.WorldRead.server_tick_state() is .Some(clock) { clock.runs_normally } else { false }
     let frozen = if effects && running && broken > 0i64 && u.current() {
-        u.freeze_sources(policy.observers)
+        u.freeze_sources(policy)
     } else { 0u32 }
     if policy.diagnostics {
         let now = marrow.Core.tick()
