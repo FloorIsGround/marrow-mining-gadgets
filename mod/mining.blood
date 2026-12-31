@@ -8,6 +8,29 @@ pub struct Tile {
     pub done: bool
 }
 
+@derive(Copy, Eq)
+pub struct Wear {
+    pub p: Pos
+    pub state: u32
+    pub progress: u32
+    pub tick: u64
+}
+
+/// Upstream retains per-block mining progress for 10 idle ticks, then
+/// recovers 1 tick of durability per server tick.
+pub fn retained_wear(progress: u32, saved_tick: u64, now: u64) -> u32 {
+    if progress == 0u32 || now < saved_tick { return 0u32 }
+    let idle = now - saved_tick
+    if idle <= 10u64 { return progress }
+    let decay = idle - 10u64
+    if decay >= progress.to_u64() { 0u32 } else { progress - decay.to_u32() }
+}
+
+priv fn crack_id(pid: u32, idx: u64) -> i32 {
+    let base = (pid & 0x00FFFFFFu32).to_i32() * 64i32 + (idx.to_i32() & 63i32) + 1i32
+    -base
+}
+
 /// A pulse belongs to one authenticated main-hand use. It never owns an
 /// item and it never fires from a timer, network packet or client request.
 pub struct Pulse {
@@ -24,6 +47,8 @@ pub struct Pulse {
     pub progress: u32
     pub duration: u32
     pub tiles: Vec<Tile>
+    pub wear: Vec<Wear>
+    pub cracked: Vec<Pos>
     pub locked: bool
     pub pending: bool
     pub reserved: i64
@@ -35,8 +60,8 @@ pub struct Pulse {
 pub fn pulse(pid: u32, slot: u16, key: u64, meta: u32, r: Rig, dim: i32, now: u64) -> Pulse {
     Pulse {
         pid, slot, key, meta, rig: r.clone(), dim, hit: pos(dim,0i32,0i32,0i32), face: 255u8,
-        last_frost: -1i64, last: now, progress: 0u32, duration: 0u32, tiles: [], locked: false,
-        pending: false, reserved: 0i64, loot: .None, emitting: false, last_chunk: (0i32,0i32),
+        last_frost: -1i64, last: now, progress: 0u32, duration: 0u32, tiles: [], wear: [], cracked: [],
+        locked: false, pending: false, reserved: 0i64, loot: .None, emitting: false, last_chunk: (0i32,0i32),
     }
 }
 
@@ -46,6 +71,71 @@ pub fn Pulse.clear_focus(mut u: Pulse) {
     u.duration = 0u32
     u.tiles.clear()
     u.loot = .None
+}
+
+pub fn Pulse.save_wear(mut u: Pulse) {
+    if u.progress == 0u32 || u.pending || u.tiles.is_empty() { return }
+    for t in u.tiles {
+        let updated = for i in 0u64..u.wear.len() {
+            if u.wear[i].p == t.p {
+                u.wear[i] = Wear { p: t.p, state: t.state, progress: u.progress, tick: u.last }
+                break true
+            }
+        } else { false }
+        if !updated {
+            if u.wear.len() >= 64u64 {
+                let oldest = 0u64
+                for i in 1u64..u.wear.len() {
+                    if u.wear[i].tick < u.wear[oldest].tick { oldest = i }
+                }
+                u.wear[oldest] = Wear { p: t.p, state: t.state, progress: u.progress, tick: u.last }
+            } else {
+                u.wear.push(Wear { p: t.p, state: t.state, progress: u.progress, tick: u.last })
+            }
+        }
+    }
+}
+
+pub fn Pulse.drop_wear(mut u: Pulse, p: Pos) {
+    let i = u.wear.len()
+    while i > 0u64 {
+        i -= 1u64
+        if u.wear[i].p == p {
+            let last = u.wear.len() - 1u64
+            u.wear.swap(i,last)
+            u.wear.truncate(last)
+        }
+    }
+}
+
+pub fn Pulse.retained_progress(u: Pulse, p: Pos, state: u32, now: u64) -> u32 {
+    for w in u.wear {
+        if w.p == p && w.state == state {
+            return retained_wear(w.progress,w.tick,now)
+        }
+    }
+    0u32
+}
+
+pub fn Pulse.clear_cracks(mut u: Pulse) needs { marrow.WorldWrite } {
+    for i in 0u64..u.cracked.len() {
+        let p = u.cracked[i]
+        let _ = marrow.WorldWrite.set_block_destroy_progress(p.dim,crack_id(u.pid,i),p.x,p.y,p.z,-1i32)
+    }
+    u.cracked.clear()
+}
+
+pub fn Pulse.show_cracks(mut u: Pulse) needs { marrow.WorldWrite } {
+    if u.duration <= 1u32 || u.progress == 0u32 || u.tiles.is_empty() { return }
+    let stage = std.num.min(9i32,((u.progress * 10u32) / u.duration).to_i32())
+    if u.cracked.len() != u.tiles.len() {
+        u.clear_cracks()
+        for t in u.tiles { u.cracked.push(t.p) }
+    }
+    for i in 0u64..u.cracked.len() {
+        let p = u.cracked[i]
+        let _ = marrow.WorldWrite.set_block_destroy_progress(p.dim,crack_id(u.pid,i),p.x,p.y,p.z,stage)
+    }
 }
 
 pub fn Pulse.infinite(u: Pulse) -> bool { u.rig.module(BATTERY) == CREATIVE_CELL }
@@ -61,6 +151,7 @@ pub fn Pulse.set_energy(mut u: Pulse, value: i64) -> bool
     let .Some(raw) = snapshot(u.meta) else { return false }
     let .Some(check) = read_rig(raw.view_of()) else { return false }
     if check != u.rig { return false }
+    let was_using = u.still_held()
     let changed = u.rig
     changed.energy = value
     let .Some(out) = with_rig(raw.view_of(),changed) else { return false }
@@ -68,10 +159,36 @@ pub fn Pulse.set_energy(mut u: Pulse, value: i64) -> bool
     if !replace_device(u.pid,u.slot,u.key,u.meta,next) { return false }
     u.meta = next
     u.rig = changed
+    // Re-bind vanilla's active useItem to the new stack on the same tick
+    // so LivingEntity.updatingUsingItem() does not drop the hold and force
+    // a rightClickDelay gap between every block break.
+    if was_using {
+        let _ = marrow.WorldWrite.player_start_using_item(u.pid,marrow.USE_HAND_STOP)
+        let _ = marrow.WorldWrite.player_start_using_item(u.pid,marrow.HAND_MAIN)
+    }
     true
 }
 
-pub fn Pulse.build(mut u: Pulse, aim: Aim) -> bool needs { marrow.WorldRead } {
+priv fn speed_effects(pid: u32) -> (u8,bool) needs { marrow.WorldRead } {
+    let buf = [marrow.active_effect_empty(); 16]
+    let n = marrow.WorldRead.player_effects(pid,mut buf)
+    let haste = 0u8
+    let fatigue = false
+    let haste_hash = prim.id_hash_full("minecraft:haste")
+    let fatigue_hash = prim.id_hash_full("minecraft:mining_fatigue")
+    for i in 0u64..std.num.min(n.to_u64(),16u64) {
+        let eff = buf[i]
+        if eff.effect_hash == haste_hash {
+            let lvl = std.num.min(eff.amplifier + 1u32,20u32).to_u8()
+            if lvl > haste { haste = lvl }
+        } else if eff.effect_hash == fatigue_hash {
+            fatigue = true
+        }
+    }
+    (haste,fatigue)
+}
+
+pub fn Pulse.build(mut u: Pulse, aim: Aim, now: u64) -> bool needs { marrow.WorldRead } {
     u.clear_focus()
     let center = hit_pos(aim.hit)
     let face = aim.hit.face
@@ -96,8 +213,14 @@ pub fn Pulse.build(mut u: Pulse, aim: Aim) -> bool needs { marrow.WorldRead } {
     if u.tiles.is_empty() { return false }
     u.hit = center
     u.face = face
-    u.duration = mining_ticks((total/u.tiles.len().to_f64()).to_f32(),u.rig.level(SPEED),u.rig.size)
-    u.duration > 0u32
+    let (haste,fatigue) = speed_effects(u.pid)
+    u.duration = mining_ticks_scaled((total/u.tiles.len().to_f64()).to_f32(),u.rig.level(SPEED),u.rig.size,haste,fatigue)
+    if u.duration == 0u32 { return false }
+    let kept = u.retained_progress(center,u.tiles[0u64].state,now)
+    if kept > 0u32 && u.duration > 1u32 {
+        u.progress = std.num.min(kept,u.duration - 1u32)
+    }
+    true
 }
 
 pub fn Pulse.current(u: Pulse) -> bool needs { marrow.WorldRead } {
@@ -210,7 +333,13 @@ pub fn Pulse.reconcile(mut u: Pulse, policy: Rules, effects: bool)
     u.pending = false
     u.loot = .None
     let broken = 0i64
-    for t in u.tiles { if t.done { broken += 1i64 } }
+    for t in u.tiles {
+        if t.done {
+            broken += 1i64
+            u.drop_wear(t.p)
+        }
+    }
+    u.clear_cracks()
     if broken > 0i64 { u.remnants() }
     let refund = if u.infinite() { 0i64 } else { u.reserved - broken*u.rig.cost() }
     u.reserved = 0i64
@@ -222,7 +351,8 @@ pub fn Pulse.reconcile(mut u: Pulse, policy: Rules, effects: bool)
         u.freeze_sources(policy.observers)
     } else { 0u32 }
     if policy.diagnostics {
-        marrow.Core.log(.Info,"Mining Gadgets committed=${broken} frozen=${frozen} energy=${u.rig.energy} refund=${refund}")
+        let now = marrow.Core.tick()
+        marrow.Core.log(.Info,"Mining Gadgets committed=${broken} frozen=${frozen} energy=${u.rig.energy} refund=${refund} tick=${now} dur=${u.duration}")
     }
     u.clear_focus()
     if broken > 0i64 && u.rig.precision { u.locked = true }

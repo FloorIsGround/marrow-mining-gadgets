@@ -171,8 +171,70 @@ pub fn Fragment.block(f: Fragment, tick: f32) -> marrow.WorldBlockInstance {
     block
 }
 
+priv fn edge(a: [f32;3], b: [f32;3], color: u32) -> marrow.BeamSegment {
+    segment(a,b,color,0.005f32)
+}
+
+priv fn outline_box(mut out: Vec<marrow.BeamSegment>, p: Pos, cam: marrow.CameraPose, color: u32) {
+    let e = 0.004f64
+    let x0 = (p.x.to_f64() - e - cam.x).to_f32()
+    let y0 = (p.y.to_f64() - e - cam.y).to_f32()
+    let z0 = (p.z.to_f64() - e - cam.z).to_f32()
+    let x1 = (p.x.to_f64() + 1.0f64 + e - cam.x).to_f32()
+    let y1 = (p.y.to_f64() + 1.0f64 + e - cam.y).to_f32()
+    let z1 = (p.z.to_f64() + 1.0f64 + e - cam.z).to_f32()
+    out.push(edge([x0,y0,z0],[x1,y0,z0],color))
+    out.push(edge([x1,y0,z0],[x1,y0,z1],color))
+    out.push(edge([x1,y0,z1],[x0,y0,z1],color))
+    out.push(edge([x0,y0,z1],[x0,y0,z0],color))
+    out.push(edge([x0,y1,z0],[x1,y1,z0],color))
+    out.push(edge([x1,y1,z0],[x1,y1,z1],color))
+    out.push(edge([x1,y1,z1],[x0,y1,z1],color))
+    out.push(edge([x0,y1,z1],[x0,y1,z0],color))
+    out.push(edge([x0,y0,z0],[x0,y1,z0],color))
+    out.push(edge([x1,y0,z0],[x1,y1,z0],color))
+    out.push(edge([x1,y0,z1],[x1,y1,z1],color))
+    out.push(edge([x0,y0,z1],[x0,y1,z1],color))
+}
+
+priv fn outline_targetable(state: u32) -> bool needs { marrow.WorldRead } {
+    if state == 0u32 { return false }
+    let .Some(b) = marrow.WorldRead.block_properties(state) else { return false }
+    if b.destroy_time < 0.0f32 || !std.f32.is_finite(b.destroy_time) { return false }
+    let .Some(meta) = marrow.WorldRead.block_meta(state) else { return false }
+    meta.block_hash != prim.id_hash_full(LAMP) && meta.block_hash != prim.id_hash_full("minecraft:water")
+        && meta.block_hash != prim.id_hash_full("minecraft:lava") && meta.block_hash != prim.id_hash_full("minecraft:bedrock")
+}
+
+priv fn Client.draw_outline(c: Client, cam: marrow.CameraPose) -> u32 needs { marrow.Gpu, marrow.WorldRead } {
+    if c.held == 0u64 || c.shown { return 0u32 }
+    let .Some(r) = c.held_rig else { return 0u32 }
+    let .Some(pick) = marrow.WorldRead.client_pick_info() else { return 0u32 }
+    let .Some(clip) = marrow.WorldRead.client_clip(pick.eye_pos,pick.view_dir,r.reach.to_f32(),
+        marrow.CLIP_BLOCK_COLLIDER,marrow.CLIP_FLUID_NONE) else { return 0u32 }
+    if !clip.hit || clip.is_fluid || clip.face > 5u8 || !outline_targetable(clip.state_id) { return 0u32 }
+    let center = pos(cam.dim,clip.x,clip.y,clip.z)
+    let foot = if marrow.WorldRead.player_pose(marrow.LOCAL_PLAYER_ID) is .Some((feet,_,_)) {
+        floor_cell(feet.y)
+    } else { floor_cell(cam.y - 1.62f64) }
+    let offset = lift(r.size,r.mode,center.y,foot)
+    let positions = area(center,clip.face,r.size,offset)
+    let funded = r.module(BATTERY) == CREATIVE_CELL || r.energy >= r.threshold()
+    let color = if funded { 0x44FF66D0u32 } else { 0xFF4444C0u32 }
+    let lines: Vec<marrow.BeamSegment> = []
+    for p in positions {
+        if !p.loaded() { continue }
+        let state = p.state()
+        if !outline_targetable(state) { continue }
+        outline_box(mut lines,p,cam,color)
+    }
+    if lines.is_empty() { return 0u32 }
+    marrow.Gpu.line_draw(lines.view_of(),false)
+    lines.len().to_u32()
+}
+
 pub fn Client.render(mut c: Client) -> u32 needs { marrow.Core, marrow.Gpu, marrow.WorldRead } {
-    if c.links.is_empty() && c.pieces.is_empty() { return 0u32 }
+    if c.links.is_empty() && c.pieces.is_empty() && c.held == 0u64 { return 0u32 }
     let cam = marrow.Gpu.camera_pose()
     if !std.f64.is_finite(cam.x) || !std.f64.is_finite(cam.y) || !std.f64.is_finite(cam.z)
         || !std.f32.is_finite(cam.yaw) || !std.f32.is_finite(cam.pitch) || !std.f32.is_finite(cam.partial_tick) { return 0u32 }
@@ -180,13 +242,32 @@ pub fn Client.render(mut c: Client) -> u32 needs { marrow.Core, marrow.Gpu, marr
     let first = state.camera_type == marrow.CAMERA_TYPE_FIRST_PERSON
     let ratio = projection_ratio(state.fov_deg,state.hud_fov_deg)
     let pid = marrow.WorldRead.local_player_entity().bits.to_u32()
+    let outline_n = c.draw_outline(cam)
     let beams: Vec<marrow.BeamSegment> = []
     for link in c.links {
         let r = link.ray
         if r.dim != cam.dim || link.idle >= 8u8 { continue }
         if r.pid == pid && c.held == 0u64 { continue }
         let model = if first && r.pid == pid { c.held } else { 0u64 }
-        r.draw(cam,model,ratio,mut beams)
+        let drawn = r
+        if r.pid == pid && c.held_rig is .Some(rig) {
+            if marrow.WorldRead.client_pick_info() is .Some(pick) {
+                let reach = rig.reach.to_f64()
+                if marrow.WorldRead.client_clip(pick.eye_pos,pick.view_dir,rig.reach.to_f32(),
+                    marrow.CLIP_BLOCK_COLLIDER,marrow.CLIP_FLUID_NONE) is .Some(clip) {
+                    if clip.hit {
+                        drawn.target = clip.pos
+                    } else {
+                        drawn.target = marrow.Vec3d {
+                            x: pick.eye_pos.x + pick.view_dir.x * reach,
+                            y: pick.eye_pos.y + pick.view_dir.y * reach,
+                            z: pick.eye_pos.z + pick.view_dir.z * reach,
+                        }
+                    }
+                }
+            }
+        }
+        drawn.draw(cam,model,ratio,mut beams)
         if r.debug && !c.beam_logged {
             c.beam_logged = true
             let local = r.pid == pid
@@ -199,7 +280,7 @@ pub fn Client.render(mut c: Client) -> u32 needs { marrow.Core, marrow.Gpu, marr
         if f.p.dim == cam.dim && f.p.loaded() && f.p.state() == 0u32 { pieces.push(f.block(cam.partial_tick)) }
     }
     let n = if pieces.is_empty() { 0u32 } else { marrow.Gpu.world_block_draw(pieces.view_of()) }
-    beams.len().to_u32()+n
+    outline_n + beams.len().to_u32() + n
 }
 
 pub fn on_world_render_instanced() -> u32 needs { marrow.Core, marrow.Gpu, marrow.WorldRead } {

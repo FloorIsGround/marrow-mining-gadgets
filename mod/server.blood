@@ -21,7 +21,7 @@ pub fn Server.index(db: Server, pid: u32) -> Option<u64> {
 }
 
 pub fn on_init() needs { marrow.Core } {
-    marrow.Core.log(.Info,"Mining Gadgets 0.1.1 initialized")
+    marrow.Core.log(.Info,"Mining Gadgets 0.1.2 initialized")
 }
 
 pub fn on_world_load() needs { marrow.Core, marrow.Save } {
@@ -43,6 +43,7 @@ pub fn on_block_break_committed(e: marrow.BlockBreakCommittedEvent) needs { marr
 
 pub fn Server.stop(mut db: Server, i: u64) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
     db.uses[i].reconcile(db.policy,false)
+    db.uses[i].clear_cracks()
     db.uses[i].quiet()
     let last = db.uses.len() - 1u64
     db.uses.swap(i,last)
@@ -62,20 +63,40 @@ pub fn Pulse.advance(mut u: Pulse, e: marrow.EventContext, policy: Rules)
     if u.last == now { return }
     u.reconcile(policy,true)
     u.last = now
-    if u.locked || !u.funded(u.rig.threshold()) { u.quiet(); return }
-    let .Some(aim) = trace(u.pid,u.dim,u.rig.reach) else { u.quiet(); u.clear_focus(); return }
+    if u.locked || !u.funded(u.rig.threshold()) { u.clear_cracks(); u.quiet(); return }
+    let .Some(aim) = trace(u.pid,u.dim,u.rig.reach) else {
+        u.save_wear()
+        u.clear_focus()
+        u.clear_cracks()
+        if eye_ray(u.pid,u.rig.reach) is .Some((start,dir,_)) {
+            u.emit_air(start,dir,policy.diagnostics)
+        } else { u.quiet() }
+        return
+    }
     if u.face != aim.hit.face || u.hit != hit_pos(aim.hit) || u.tiles.is_empty()
         || u.tiles[0u64].state != aim.hit.block_id || u.duration == 0u32 {
-        if !u.build(aim) { u.quiet(); u.clear_focus(); return }
+        u.save_wear()
+        u.clear_cracks()
+        if !u.build(aim,now) {
+            u.clear_focus()
+            u.emit(aim,policy.diagnostics)
+            return
+        }
         if u.try_light(policy.observers) {
             if policy.diagnostics { marrow.Core.log(.Info,"Mining Gadgets placed light energy=${u.rig.energy}") }
             u.clear_focus()
+            u.emit(aim,policy.diagnostics)
             return
         }
     }
     u.emit(aim,policy.diagnostics)
     u.progress += 1u32
-    if u.progress >= u.duration { u.enqueue() }
+    if u.progress >= u.duration {
+        u.clear_cracks()
+        u.enqueue()
+    } else {
+        u.show_cracks()
+    }
 }
 
 pub fn Server.use_event(mut db: Server, e: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
@@ -89,6 +110,24 @@ pub fn Server.use_event(mut db: Server, e: marrow.EventContext) needs { marrow.C
         return
     }
     if !marrow.event_is_plain_item_use(e) || e.hand != marrow.HAND_MAIN { return }
+    // If a client re-sends a use packet while the same gadget pulse is already
+    // actively firing (e.g. after a container slot sync), keep the pulse alive
+    // without wiping mining progress or flickering the laser off.
+    if (e.flags & 1u32) == 0u32 && db.menu(pid).is_none() && marrow.WorldRead.player_open_menu(pid).is_none() {
+        if db.index(pid) is .Some(i) {
+            if selected(pid,e.hand) is .Some(active_slot) {
+                let u = db.uses[i]
+                if !u.locked && u.slot == active_slot && u.key == e.item_hash
+                    && u.meta == e.meta_id && u.dim == e.dim && u.current() {
+                    marrow.Core.cancel_event()
+                    if !u.still_held() {
+                        let _ = marrow.WorldWrite.player_start_using_item(pid,e.hand)
+                    }
+                    return
+                }
+            }
+        }
+    }
     // Replacing the stack to debit FE can end vanilla's use without
     // a release event. Its short repeat interval must not fire a second
     // precision pulse. An actual release always drops this guard.

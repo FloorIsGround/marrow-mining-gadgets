@@ -136,6 +136,7 @@ pub fn Rig.max_reach(r: Rig) -> u8 {
 }
 
 pub fn Rig.cost(r: Rig) -> i64 {
+    if r.module(BATTERY) == CREATIVE_CELL { return 0i64 }
     let amount = 200i64
     for id in r.modules {
         if id == BLANK { break }

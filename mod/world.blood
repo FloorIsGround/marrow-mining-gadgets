@@ -56,19 +56,23 @@ pub fn loaded_path(a: Pos, b: Pos) -> bool needs { marrow.WorldRead } {
     true
 }
 
-pub fn trace(pid: u32, dim: i32, reach: u8) -> Option<Aim> needs { marrow.WorldRead } {
+pub fn eye_ray(pid: u32, reach: u8) -> Option<(marrow.Vec3d,marrow.Vec3d,i32)> needs { marrow.WorldRead } {
     let .Some((feet,yaw,pitch)) = marrow.WorldRead.player_pose(pid) else { return .None }
     let .Some(height) = marrow.WorldRead.player_eye_height(pid) else { return .None }
     if !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch) || !std.f32.is_finite(height)
         || !std.f64.is_finite(feet.x) || !std.f64.is_finite(feet.y) || !std.f64.is_finite(feet.z)
         || reach == 0u8 || reach > 20u8 || height <= 0.0f32 || height > 32.0f32 { return .None }
     let start = marrow.Vec3d { x: feet.x, y: feet.y+height.to_f64(), z: feet.z }
-    let dir = look(yaw,pitch)
+    .Some((start, look(yaw,pitch), floor_cell(feet.y)))
+}
+
+pub fn trace(pid: u32, dim: i32, reach: u8) -> Option<Aim> needs { marrow.WorldRead } {
+    let .Some((start,dir,foot)) = eye_ray(pid,reach) else { return .None }
     let .Some(hit) = marrow.WorldRead.raycast_shapes(dim,start,dir,reach.to_f32(),marrow.RAYCAST_COLLISION) else { return .None }
     let eye = pos(dim,floor_cell(start.x),floor_cell(start.y),floor_cell(start.z))
     if hit.face > 5u8 || hit.dim != dim || hit.block_id == 0u32 || !std.f32.is_finite(hit.dist)
         || hit.dist < 0.0f32 || hit.dist > reach.to_f32() || !loaded_path(eye,hit_pos(hit)) { return .None }
-    .Some(Aim { start, dir, foot: floor_cell(feet.y), hit })
+    .Some(Aim { start, dir, foot, hit })
 }
 
 /// Re-check the actual held tool *and* a normal diamond pick. A command-

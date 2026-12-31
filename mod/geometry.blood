@@ -42,13 +42,24 @@ pub fn floor_cell(n: f64) -> i32 {
 
 /// A hardness of exactly zero still takes one use tick. Avoid narrowing a
 /// huge mod-provided hardness into a zero or negative duration.
-pub fn mining_ticks(hardness: f32, efficiency: u8, size: u8) -> u32 {
+pub fn mining_ticks_scaled(hardness: f32, efficiency: u8, size: u8, haste: u8, fatigue: bool) -> u32 {
     if !std.f32.is_finite(hardness) || hardness < 0.0f32 || efficiency > 5u8 || size > 7u8 || size % 2u8 != 1u8 { return 0u32 }
     let level = efficiency.to_f64()
     let speed = if efficiency == 0u8 { 8.0f64 } else { 9.0f64 + level*level }
+    if haste > 0u8 {
+        let h = std.num.min(haste,20u8).to_f64()
+        speed = speed + speed * (h * 0.2f64)
+    }
+    if fatigue {
+        speed = speed / 3.0f64
+    }
     let ticks = hardness.to_f64() * 30.0f64 * size.to_f64() / speed
     if ticks >= 72000.0f64 { return 0u32 }
     ticks.to_u32() + 1u32
+}
+
+pub fn mining_ticks(hardness: f32, efficiency: u8, size: u8) -> u32 {
+    mining_ticks_scaled(hardness,efficiency,size,0u8,false)
 }
 
 /// The first entry is always the beam impact. The remaining positions are

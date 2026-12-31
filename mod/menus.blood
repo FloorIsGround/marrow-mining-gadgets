@@ -144,6 +144,7 @@ priv fn use_table(s: Session, e: Edit) -> bool
         }
         if cursor.amount == 0i64 { return t.take(pid,41u16,BLANK) }
         if t.key == 0u64 { return t.insert(pid,41u16,cursor) }
+        if card_id(cursor.key.bits) != BLANK { return t.insert(pid,41u16,cursor) }
         return false
     }
     if e.op == QUICK_TAKE { return t.take(pid,marrow.STORAGE_SLOT_ANY,BLANK) }

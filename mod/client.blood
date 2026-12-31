@@ -15,11 +15,14 @@ pub struct Client {
     pub tab: bool
     pub pose: i8
     pub held: u64
+    pub held_meta: u32
+    pub held_rig: Option<Rig>
 }
 
 pub fn new_client() -> Client {
     Client { links: [], pieces: [], beam_logged: false, view: empty_view(), outstanding: false, wait_ticks: 0u8, drag: 0u64,
-        drag_value: 0u8, shown: false, switched: false, epoch: 0u64, tab: false, pose: 0i8, held: 0u64 }
+        drag_value: 0u8, shown: false, switched: false, epoch: 0u64, tab: false, pose: 0i8, held: 0u64,
+        held_meta: 0u32, held_rig: .None }
 }
 
 pub fn Client.request(mut c: Client, op: u8, index: u8, value: u8) needs { marrow.Net } {
@@ -54,6 +57,7 @@ pub fn on_net_s2c() needs { marrow.Core, marrow.Net } {
 /// the held item, hand or world changes.
 pub fn Client.hand_pose(mut c: Client, active: bool) needs { marrow.Gpu, marrow.WorldRead } {
     let direction = 0i8
+    let prev_held = c.held
     c.held = 0u64
     if active {
         let selected = marrow.WorldRead.player_selected_slot(marrow.LOCAL_PLAYER_ID.to_u64())
@@ -61,11 +65,20 @@ pub fn Client.hand_pose(mut c: Client, active: bool) needs { marrow.Gpu, marrow.
             else { marrow.stack_handle_empty() }
         if gadget(stack.key.bits) && stack.amount == 1i64 {
             c.held = stack.key.bits
+            let meta = if stack.aux_val < marrow.META_ID_INVALID.to_u64() { stack.aux_val.to_u32() } else { marrow.META_ID_INVALID }
+            if prev_held != c.held || meta != c.held_meta || c.held_rig.is_none() {
+                c.held_meta = meta
+                c.held_rig = if snapshot(meta) is .Some(raw) { read_rig(raw.view_of()) } else { .None }
+            }
             direction = 1i8
             if marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) is .Some(v) {
                 if (v.flags & marrow.PLAYER_FLAG_LEFT_HANDED) != 0u32 { direction = -1i8 }
             }
         }
+    }
+    if c.held == 0u64 {
+        c.held_meta = 0u32
+        c.held_rig = .None
     }
     if direction == c.pose { return }
     let zero = [0.0f32;3]

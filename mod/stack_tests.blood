@@ -46,6 +46,12 @@ test "A flat catalog item needs no battery override and accepts a station energy
     let .Some(parsed) = component.decode_patch(ready.view_of()) else { assert false; return }
     assert !parsed.has_key(CAPACITY)
     assert component.decode_bar_payload(parsed.get_payload(component.KEY_BAR) ?? []).is_some()
+    let creative = bare()
+    assert creative.install(CREATIVE_CELL)
+    let .Some(cbytes) = with_rig([],creative) else { assert false; return }
+    let .Some(cparsed) = component.decode_patch(cbytes.view_of()) else { assert false; return }
+    assert !cparsed.has_key(component.KEY_BAR)
+    assert read_rig(cbytes.view_of()) == .Some(creative)
 }
 
 test "Charge and battery corruption fail closed" {

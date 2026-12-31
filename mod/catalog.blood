@@ -68,9 +68,13 @@ pub fn details(r: Rig, shift: bool) -> Vec<str> {
             lines.push("${tone} - Upgrade: ${name}")
         }
     } else { lines.push("§7Hold shift to show upgrades") }
-    let amount = if shift { grouped(r.energy) } else { compact(r.energy) }
-    let capacity = if shift { grouped(r.capacity()) } else { compact(r.capacity()) }
-    lines.push("§aEnergy: ${amount}/${capacity}")
+    if r.module(BATTERY) == CREATIVE_CELL {
+        lines.push("§aEnergy: Infinite")
+    } else {
+        let amount = if shift { grouped(r.energy) } else { compact(r.energy) }
+        let capacity = if shift { grouped(r.capacity()) } else { compact(r.capacity()) }
+        lines.push("§aEnergy: ${amount}/${capacity}")
+    }
     lines
 }
 
@@ -79,12 +83,16 @@ pub fn card_details(id: u8) -> Vec<str> {
     let level = id-family(id)+1u8
     match family(id) {
         1u8 => {
-            let r = bare()
-            let _ = r.install(id)
-            let total = compact(r.capacity())
-            lines.push("§bBattery Boost: ${total}")
-            if id == CREATIVE_CELL { lines.push("§7Mine without spending energy") }
-            else { lines.push("§7Upgrades the internal capacitors") }
+            if id == CREATIVE_CELL {
+                lines.push("§bBattery Boost: Infinite")
+                lines.push("§7Mine without spending energy")
+            } else {
+                let r = bare()
+                let _ = r.install(id)
+                let total = compact(r.capacity())
+                lines.push("§bBattery Boost: ${total}")
+                lines.push("§7Upgrades the internal capacitors")
+            }
         },
         5u8 => lines.push("§7Increases mining speed"),
         10u8 => lines.push("§7Uses Fortune for block drops"),

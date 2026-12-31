@@ -148,11 +148,15 @@ pub fn with_rig(raw: [u8], r: Rig) -> Option<Vec<u8>> {
         let payload = component.encode_energy_i64(cap)
         p.set_key(CAPACITY, payload.view_of())
     }
-    let fill = if r.module(BATTERY) == CREATIVE_CELL { 1.0f64 } else { r.energy.to_f64() / cap.to_f64() }
-    let red = std.num.min(255u32, ((1.0f64 - fill)*510.0f64).to_u32())
-    let green = std.num.min(255u32, (fill*510.0f64).to_u32())
-    let bar = component.encode_bar_payload((fill*13.0f64+0.5f64).to_u8(), (red << 16u32) | (green << 8u32))
-    p.set_key(component.KEY_BAR,bar)
+    if r.module(BATTERY) == CREATIVE_CELL {
+        let _ = p.clear_key(component.KEY_BAR)
+    } else {
+        let fill = r.energy.to_f64() / cap.to_f64()
+        let red = std.num.min(255u32, ((1.0f64 - fill)*510.0f64).to_u32())
+        let green = std.num.min(255u32, (fill*510.0f64).to_u32())
+        let bar = component.encode_bar_payload((fill*13.0f64+0.5f64).to_u8(), (red << 16u32) | (green << 8u32))
+        p.set_key(component.KEY_BAR,bar)
+    }
     if !set_harvest(mut p,r) { return .None }
     let .Some(bytes) = component.encode_patch_checked(p) else { return .None }
     if bytes.len() > MAX_STACK_BYTES { return .None }

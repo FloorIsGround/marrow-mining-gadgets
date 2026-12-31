@@ -77,18 +77,27 @@ pub fn read_ray(b: [u8]) -> Option<Ray> {
         left: b[3u64] != 0u8, volume: b[2u64], debug: b[18u64] == 1u8 })
 }
 
-pub fn Pulse.emit(mut u: Pulse, aim: Aim, debug: bool) needs { marrow.WorldRead, marrow.Net } {
-    if u.emitting && u.progress%3u32 != 0u32 { return }
+pub fn Pulse.emit_point(mut u: Pulse, a: marrow.Vec3d, end: marrow.Vec3d, debug: bool) needs { marrow.WorldRead, marrow.Net } {
     let .Some(v) = marrow.WorldRead.player_vitals(u.pid) else { return }
     let left = (v.flags & marrow.PLAYER_FLAG_LEFT_HANDED) != 0u32
-    let a = aim.start
-    let d = std.num.max(0.0f64,aim.hit.dist.to_f64()-0.01f64)
-    let end = marrow.Vec3d { x: a.x+aim.dir.x*d, y: a.y+aim.dir.y*d, z: a.z+aim.dir.z*d }
     let frame = ray_frame(Ray { pid: u.pid, dim: u.dim, origin: a, target: end,
         colors: u.rig.colors, volume: u.rig.volume, left, debug })
     u.last_chunk = (floor_cell(a.x)>>4i32,floor_cell(a.z)>>4i32)
     let (x,z) = u.last_chunk
     u.emitting = marrow.Net.send_tracking(u.dim,x,z,marrow.channel_hash(RENDER_CHANNEL),frame)
+}
+
+pub fn Pulse.emit(mut u: Pulse, aim: Aim, debug: bool) needs { marrow.WorldRead, marrow.Net } {
+    let a = aim.start
+    let d = std.num.max(0.0f64,aim.hit.dist.to_f64()-0.01f64)
+    let end = marrow.Vec3d { x: a.x+aim.dir.x*d, y: a.y+aim.dir.y*d, z: a.z+aim.dir.z*d }
+    u.emit_point(a,end,debug)
+}
+
+pub fn Pulse.emit_air(mut u: Pulse, a: marrow.Vec3d, dir: marrow.Vec3d, debug: bool) needs { marrow.WorldRead, marrow.Net } {
+    let d = u.rig.reach.to_f64()
+    let end = marrow.Vec3d { x: a.x+dir.x*d, y: a.y+dir.y*d, z: a.z+dir.z*d }
+    u.emit_point(a,end,debug)
 }
 
 pub fn Pulse.quiet(mut u: Pulse) needs { marrow.Net } {

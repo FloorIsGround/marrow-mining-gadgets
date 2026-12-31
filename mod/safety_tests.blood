@@ -219,3 +219,83 @@ test "Protection, chunk and both tool checks are independent requirements" {
         assert !loaded_path(eye,p) && !eligible(player,0u16,p,state)
     }
 }
+
+test "Energy debit during held use keeps continuous use bound and wear retains progress" {
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    let pid = 19u32
+    let p = pos(0i32,5i32,65i32,5i32)
+    let key = prim.id_hash(NS,"mininggadget")
+    let _ = marrow.sim_add_player(host,pid,p.dim,p.center())
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.game_mode = marrow.GAME_MODE_SURVIVAL
+    marrow.sim_set_player_vitals(host,pid,.Some(v))
+    marrow.sim_set_item_max_stack(host,key,0u32,1u32)
+    marrow.sim_set_player_selected_slot(host,pid.to_u64(),0u32)
+    let us = marrow.player_use_state_empty()
+    us.is_using = true
+    us.hand = marrow.HAND_MAIN
+    us.item_hash = key
+    marrow.sim_set_player_use_state(host,pid,us)
+    let r = bare()
+    r.energy = 10000i64
+    let .Some(raw) = with_rig([],r) else { assert false; return }
+    provide { marrow.SimHost(host) } {
+        let .Some(meta) = materialize(raw.view_of()) else { assert false; return }
+        assert change(pid,0u16,key,meta,1i64)
+        let u = pulse(pid,0u16,key,meta,r,p.dim,50u64)
+        assert u.set_energy(9800i64)
+        assert u.rig.energy == 9800i64 && u.meta != meta
+        assert same_device(pid,0u16,key,u.meta)
+        // Save and restore per-block wear across brief focus shifts
+        u.tiles.push(Tile { p: pos(0i32,5i32,65i32,7i32), state: 12u32, queued: false, done: false })
+        u.progress = 7u32
+        u.last = 50u64
+        u.save_wear()
+        assert u.retained_progress(pos(0i32,5i32,65i32,7i32),12u32,58u64) == 7u32
+        assert u.retained_progress(pos(0i32,5i32,65i32,7i32),12u32,62u64) == 5u32
+        assert u.retained_progress(pos(0i32,5i32,65i32,7i32),99u32,58u64) == 0u32
+        u.drop_wear(pos(0i32,5i32,65i32,7i32))
+        assert u.retained_progress(pos(0i32,5i32,65i32,7i32),12u32,58u64) == 0u32
+    }
+    let rebound = std.sync.Shared.with_mutex<marrow.SimState, bool>(host, |mut st: marrow.SimState| -> bool {
+        st.entity_combat.last_use_hand == marrow.HAND_MAIN
+    })
+    assert rebound
+}
+
+test "Table accepts upgrade cards on gadget slot and toggles Creative Battery cleanly" {
+    let host = marrow.sim_new()
+    defer marrow.sim_close(move host)
+    let p = pos(0i32,3i32,65i32,5i32)
+    let pid = 11u32
+    let _ = marrow.sim_add_player(host,pid,p.dim,p.center())
+    let tool = prim.id_hash(NS,"mininggadget")
+    let creative = module_item(CREATIVE_CELL)
+    let eff5 = module_item(9u8)
+    marrow.sim_set_item_max_stack(host,tool,0u32,1u32)
+    marrow.sim_set_item_max_stack(host,creative,0u32,64u32)
+    marrow.sim_set_item_max_stack(host,eff5,0u32,64u32)
+    provide { marrow.SimHost(host) } {
+        assert change(pid,0u16,tool,0u32,1i64)
+        assert change(pid,1u16,creative,0u32,1i64)
+        assert change(pid,2u16,eff5,0u32,1i64)
+        let .Some(t0) = bench_at(p) else { assert false; return }
+        assert t0.insert(pid,0u16,marrow.WorldRead.player_slot_get(pid,0u16))
+        let .Some(t1) = bench_at(p) else { assert false; return }
+        assert t1.insert(pid,1u16,marrow.WorldRead.player_slot_get(pid,1u16))
+        let .Some(t2) = bench_at(p) else { assert false; return }
+        assert t2.insert(pid,2u16,marrow.WorldRead.player_slot_get(pid,2u16))
+        let .Some(t3) = bench_at(p) else { assert false; return }
+        let .Some(r) = read_rig(t3.patch.view_of()) else { assert false; return }
+        assert r.module(BATTERY) == CREATIVE_CELL && r.level(SPEED) == 5u8 && r.cost() == 0i64 && r.energy == 0i64
+        assert r.toggle(9u8) && r.level(SPEED) == 0u8
+        assert r.toggle(9u8) && r.level(SPEED) == 5u8
+        assert t3.take(pid,marrow.STORAGE_SLOT_ANY,CREATIVE_CELL)
+        assert marrow.WorldRead.player_slot_get(pid,0u16).key.bits == creative
+        let .Some(t4) = bench_at(p) else { assert false; return }
+        let .Some(r4) = read_rig(t4.patch.view_of()) else { assert false; return }
+        assert r4.module(BATTERY) == BLANK && r4.energy == 0i64 && r4.cost() == 250i64
+    }
+}

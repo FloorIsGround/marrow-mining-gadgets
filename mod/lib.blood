@@ -35,7 +35,7 @@ priv fn item(mut pack: content.ContentPackBuilder, path: str, kind: u8) {
         let props = content.item_extras_empty()
         props.continuous_use_ticks = 72000u32
         props.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE
-            | content.MITX_FLAG_EXPLICIT_START_USE
+            | content.MITX_FLAG_EXPLICIT_START_USE | content.MITX_FLAG_NO_BREAK_RESET
         props.mineable_tag = "minecraft:mineable/pickaxe"
         let _ = pack.set_item_extras(NS, path, props)
     }

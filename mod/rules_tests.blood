@@ -34,13 +34,24 @@ test "Cell tiers replace base capacity and refuse simultaneous batteries" {
     }
 }
 
-test "Creative cell never manufactures transferable energy" {
+test "Creative cell has zero cost, infinite tooltip, and never manufactures transferable energy" {
     let r = bare()
     assert r.install(CREATIVE_CELL)
+    assert r.cost() == 0i64 && r.threshold() == 0i64
+    let lines = details(r,true)
+    assert lines[0u64] == "§cPer Block Cost: 0"
+    assert lines[lines.len()-1u64] == "§aEnergy: Infinite"
+    let short_lines = details(r,false)
+    assert short_lines[short_lines.len()-1u64] == "§aEnergy: Infinite"
     let u = pulse(3u32,0u16,prim.id_hash(NS,"mininggadget"),0u32,r,0i32,1u64)
     assert u.infinite() && u.funded(30000i64)
     assert !u.funded(-1i64)
-    assert r.uninstall(CREATIVE_CELL) && r.energy == 0i64
+    // Also works at full base energy without draining or manufacturing FE on removal
+    r.energy = BASE_FE
+    assert r.valid() && r.cost() == 0i64
+    assert r.uninstall(CREATIVE_CELL) && r.energy == BASE_FE && r.cost() == 200i64
+    let r0 = bare()
+    assert r0.install(CREATIVE_CELL) && r0.uninstall(CREATIVE_CELL) && r0.energy == 0i64
 }
 
 test "Per-block FE reflects only active actions" {
@@ -49,7 +60,11 @@ test "Per-block FE reflects only active actions" {
     for id in 1u8..24u8 {
         let r = bare()
         assert r.install(id) && !r.install(id)
-        assert r.cost() == 200i64 + expected[id.to_u64()]
+        if id == CREATIVE_CELL {
+            assert r.cost() == 0i64
+        } else {
+            assert r.cost() == 200i64 + expected[id.to_u64()]
+        }
         if optional(id) {
             assert r.toggle(id)
             assert r.cost() == 200i64
@@ -132,6 +147,21 @@ test "Observed hardness-duration samples at all efficiency tiers" {
     assert mining_ticks(f32.from_bits(0x7FC00000u32),0u8,1u8) == 0u32
     assert mining_ticks(1.0f32,6u8,1u8) == 0u32
     assert mining_ticks(1.0f32,0u8,4u8) == 0u32
+    // Common survival materials (dirt, wood, deepslate/iron ore) across Efficiency 0 and V
+    assert mining_ticks(0.5f32,0u8,1u8) == 2u32 && mining_ticks(0.5f32,5u8,1u8) == 1u32
+    assert mining_ticks(2.0f32,0u8,1u8) == 8u32 && mining_ticks(2.0f32,5u8,1u8) == 2u32
+    assert mining_ticks(3.0f32,0u8,1u8) == 12u32 && mining_ticks(3.0f32,5u8,1u8) == 3u32
+    assert mining_ticks(3.0f32,0u8,3u8) == 34u32 && mining_ticks(3.0f32,5u8,3u8) == 8u32
+    // Haste speeds up mining by 20% per level; Mining Fatigue slows by 3x
+    assert mining_ticks_scaled(3.0f32,0u8,1u8,1u8,false) == 10u32
+    assert mining_ticks_scaled(3.0f32,0u8,1u8,2u8,false) == 9u32
+    assert mining_ticks_scaled(1.5f32,0u8,1u8,0u8,true) == 17u32
+    // Per-block progress retention matches upstream 10-tick hold then 1t/t recovery
+    assert retained_wear(8u32,100u64,105u64) == 8u32
+    assert retained_wear(8u32,100u64,110u64) == 8u32
+    assert retained_wear(8u32,100u64,113u64) == 5u32
+    assert retained_wear(8u32,100u64,118u64) == 0u32
+    assert retained_wear(8u32,100u64,99u64) == 0u32
 }
 
 test "All faces and offsets cover a unique plane with impact first" {

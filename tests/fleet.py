@@ -154,7 +154,7 @@ def server():
         flags.extend(
             options(
                 prefix + "expect-log",
-                [marker, "MG_RECIPES=27/27", "Mining Gadgets 0.1.1 initialized"],
+                [marker, "MG_RECIPES=27/27", "Mining Gadgets 0.1.2 initialized"],
             )
         )
         flags.extend(options(prefix + "forbid-log", FAILURES))
@@ -217,7 +217,7 @@ def prepare(args, name):
         "marrow-fleet",
         "run",
         "--marrow-runtime",
-        "0.3.25",
+        "0.3.26",
         "--schedule",
         "queue",
         "--hosts",

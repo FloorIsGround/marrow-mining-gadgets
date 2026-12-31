@@ -98,7 +98,7 @@ priv fn Client.table(mut c: Client, x: f32, y: f32) needs { marrow.Ui, marrow.In
     let v = c.view
     let box = marrow.rect(x-17.0f32,y+83.0f32,18.0f32,18.0f32)
     let stack = icon(v.key,1u32,0u32)
-    if v.key != 0u64 {
+    if v.key != 0u64 && v.rig.module(BATTERY) != CREATIVE_CELL && v.rig.energy < v.rig.capacity() {
         stack.max_damage = v.rig.capacity().to_u32()
         stack.damage = stack.max_damage - v.rig.energy.to_u32()
     }
